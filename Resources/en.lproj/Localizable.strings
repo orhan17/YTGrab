@@ -1,0 +1,2 @@
+/* English is the source language: the keys are the English text.
+   This file must exist. With ru.lproj as the only localization, macOS would show Russian to everyone. */

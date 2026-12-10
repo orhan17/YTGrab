@@ -1,0 +1,196 @@
+#!/bin/bash
+# ytgrab - downloads your own YouTube videos as mp3 or mp4 into a folder, one link or a whole batch,
+# and cleans macOS junk off USB drives. The YTGrab app runs it and reads its output; it also works
+# on its own in Terminal.
+# Written for the system bash 3.2: no mapfile, no set -u (empty arrays would trip it).
+
+set -o pipefail
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: ytgrab mp3|video [-d FOLDER] [-f FILE] LINK...
+       ytgrab clean [--eject] DRIVE
+
+  mp3        audio only: best quality mp3 with the video thumbnail as cover art
+  video      mp4 in H.264: plays on TVs, car stereos and in QuickTime
+  -d FOLDER  where to save (default ~/Downloads); a folder on a USB drive works too
+  -f FILE    read links from a text file
+  clean      remove the files macOS leaves on a USB drive (._*, .DS_Store, .fseventsd);
+             --eject also ejects it afterwards
+
+Links can be arguments, space separated or one per line, mixed with any other text.
+Log: ~/Library/Logs/ytgrab.log
+EOF
+  exit 2
+}
+
+# The app shows the last "ERROR:" line to the user as the reason something failed.
+fail() { echo "ERROR: $1" >&2; exit 1; }
+
+log="$HOME/Library/Logs/ytgrab.log"
+mkdir -p "$(dirname "$log")"; touch "$log"
+
+# --- ytgrab clean [--eject] DRIVE ----------------------------------------------------------
+
+clean_drive() {
+  local eject=0 root=""
+  while (( $# )); do
+    case "$1" in
+      --eject) eject=1 ;;
+      *)       root="$1" ;;
+    esac
+    shift
+  done
+  [[ "$root" == /Volumes/?* ]] || fail "clean works only on drives in /Volumes"
+  root="/Volumes/$(cut -d/ -f1 <<< "${root#/Volumes/}")"
+  [[ -d "$root" && -w "$root" ]] || fail "can't write to $root - is the drive plugged in?"
+
+  # .Spotlight-V100 and .Trashes can't be read anyway, so find would only print permission errors;
+  # System Volume Information belongs to Windows. None of them is searched.
+  # .metadata_never_index is kept: it stops Spotlight from indexing the drive again.
+  local skip=( \( -name .Spotlight-V100 -o -name .Trashes -o -name 'System Volume Information' \) -prune -o )
+  local media=( \( -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.flac' -o -iname '*.wav'
+                   -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.wma' -o -iname '*.aif*'
+                   -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.mkv' -o -iname '*.avi'
+                   -o -iname '*.webm' \) )
+  count_tracks() { find "$root" "${skip[@]}" -type f ! -name '._*' "${media[@]}" -print 2>/dev/null | wc -l | tr -d ' '; }
+  free_kb() { df -k "$root" | awk 'NR == 2 { print $4 }'; }
+
+  local tracks_before free_before files tracks_after free_after freed
+  tracks_before=$(count_tracks)
+  free_before=$(free_kb)
+
+  # ._name files are AppleDouble metadata; car stereos list them as empty tracks.
+  # -exec rm and not -delete: -delete implies -depth, and with -depth -prune does nothing,
+  # so find would walk into .Spotlight-V100 after all.
+  files=$(find "$root" "${skip[@]}" -type f \( -name '._*' -o -name .DS_Store \) -print -exec rm -f {} + 2>/dev/null \
+          | wc -l | tr -d ' ')
+  if [[ -d "$root/.fseventsd" ]]; then
+    rm -rf "$root/.fseventsd" && files=$((files + 1))
+  fi
+  sync
+
+  tracks_after=$(count_tracks)
+  free_after=$(free_kb)
+  freed=$(( free_after > free_before ? free_after - free_before : 0 ))
+
+  echo "CLEANED $files $freed $tracks_before $tracks_after"
+  awk -v f="$files" -v k="$freed" -v a="$tracks_before" -v b="$tracks_after" -v d="$root" 'BEGIN {
+    size = k >= 1024 ? sprintf("%.1f MB", k / 1024) : sprintf("%d KB", k)
+    printf "%s: removed %d junk files, freed %s; tracks before %d, after %d\n", d, f, size, a, b
+  }' | tee -a "$log"
+  (( tracks_before == tracks_after )) || fail "the number of tracks changed: $tracks_before -> $tracks_after"
+
+  if (( eject )); then
+    diskutil eject "$root" >/dev/null 2>&1 || fail "couldn't eject $root - is a file on it still open?"
+    echo "EJECTED"
+  fi
+  exit 0
+}
+
+[[ "${1:-}" == clean ]] && { shift; clean_drive "$@"; }
+
+# --- ytgrab mp3|video ... -------------------------------------------------------------------
+
+mode=""; dest="$HOME/Downloads"; text=""
+while (( $# )); do
+  case "$1" in
+    -d)        dest="$2"; shift ;;
+    -f)        text+=$'\n'"$(cat "$2")" || exit 1; shift ;;
+    -h|--help) usage ;;
+    mp3|video) mode="$1" ;;
+    *)         text+=$'\n'"$1" ;;
+  esac
+  shift
+done
+[[ -n "$mode" ]] || usage
+dest="${dest%/}"
+
+for tool in yt-dlp ffmpeg; do
+  command -v "$tool" >/dev/null || fail "$tool is not installed - run: brew install yt-dlp ffmpeg"
+done
+
+# Every run gets its own temp folder: the app runs several at once, and two videos with the
+# same title would otherwise share part files.
+base="${TMPDIR:-/tmp}/ytgrab"
+tmp="$base/$$"
+mkdir -p "$tmp"
+# Leftovers of runs that were killed outright (SIGKILL skips the trap below).
+find "$base" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + 2>/dev/null
+trap 'rm -rf "$tmp"' EXIT
+# Without these traps bash dies on Stop without running the EXIT trap.
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+# youtu.be/ID, shorts/ID and watch?v=ID&list=... all become watch?v=ID, so a video written
+# two different ways is downloaded once. Keep in sync with Links.swift.
+text="${text//http/$'\n'http}"
+urls=()
+while IFS= read -r u; do urls+=("$u"); done < <(
+  printf '%s\n' "$text" \
+    | grep -oE 'https?://([a-z]+\.)?(youtube\.com|youtu\.be)/[^[:space:],"<>]+' \
+    | sed -E \
+        -e 's#^https?://([a-z]+\.)?youtu\.be/([A-Za-z0-9_-]{11}).*#https://www.youtube.com/watch?v=\2#' \
+        -e 's#^https?://([a-z]+\.)?youtube\.com/(shorts|live|embed)/([A-Za-z0-9_-]{11}).*#https://www.youtube.com/watch?v=\3#' \
+        -e 's#^https?://([a-z]+\.)?youtube\.com/watch\?(.*&)?v=([A-Za-z0-9_-]{11}).*#https://www.youtube.com/watch?v=\3#' \
+    | awk '!seen[$0]++'
+)
+n=${#urls[@]}
+(( n > 0 )) || fail "no YouTube links found"
+[[ -d "$dest" && -w "$dest" ]] || fail "can't write to $dest - is the drive plugged in?"
+
+case "$mode" in
+  mp3)   fmt=(-x --audio-format mp3 --audio-quality 0 --embed-thumbnail) ;;
+  # H.264 tops out at 1080p, but VP9 and AV1 don't play on many TVs and car stereos.
+  video) fmt=(-S "vcodec:h264,res,acodec:aac" --merge-output-format mp4) ;;
+esac
+
+pathfile="$tmp/path"
+runlog="$tmp/run.log"
+grab() {
+  local url="$1"; shift
+  : > "$pathfile"
+  # temp: parts are downloaded on the Mac and only the finished file goes to the target folder,
+  # so a USB drive never keeps half-written .part files.
+  # --windows-filenames drops : ? * | and other characters that FAT and exFAT drives reject.
+  yt-dlp --no-playlist --windows-filenames --embed-metadata \
+    -P "$dest" -P "temp:$tmp" -o "%(title)s.%(ext)s" \
+    --print-to-file after_move:filepath "$pathfile" \
+    "${fmt[@]}" "$@" "$url" 2>&1 | tee -a "$log" "$runlog"
+  return "${PIPESTATUS[0]}"
+}
+
+marker="$tmp/start"; touch "$marker"
+ok=0; failed=""
+echo "=== $(date '+%F %T') $mode, $n link(s) -> $dest" >> "$log"
+
+i=0
+for url in "${urls[@]}"; do
+  i=$((i + 1))
+  echo "--- [$i/$n] $url"
+  : > "$runlog"
+
+  grab "$url"; rc=$?
+  # Private videos and "confirm you're not a bot" need the user's own YouTube session.
+  # macOS asks once for access to "Chrome Safe Storage" in the keychain.
+  if (( rc != 0 )) && grep -qiE 'private video|sign in' "$runlog"; then
+    echo "--- sign-in needed, retrying with Chrome cookies" | tee -a "$log"
+    grab "$url" --cookies-from-browser chrome; rc=$?
+  fi
+
+  if (( rc == 0 )); then
+    ok=$((ok + 1))
+    [[ -s "$pathfile" ]] && echo "File: $(tail -n 1 "$pathfile")"
+  else
+    failed+=$'\n'"  $url"
+  fi
+done
+
+# macOS writes ._name files next to new files on FAT and exFAT drives.
+[[ "$dest" == /Volumes/* ]] && find "$dest" -maxdepth 1 -type f -name '._*' -newer "$marker" -exec rm -f {} + 2>/dev/null
+
+echo
+echo "Downloaded $ok of $n to $dest"
+[[ -n "$failed" ]] && echo "Failed:$failed"
+(( ok == n ))

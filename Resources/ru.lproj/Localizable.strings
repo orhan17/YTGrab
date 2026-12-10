@@ -1,0 +1,63 @@
+/* Panel */
+"your own YouTube videos" = "свои видео с YouTube";
+"Paste" = "Вставить";
+"Clear" = "Очистить";
+"no links" = "ссылок нет";
+"links: %lld" = "ссылок: %lld";
+"Paste links: one or a whole batch,\none per line (⌘V)" = "Вставь ссылки: одну или сразу пачку,\nкаждую с новой строки (⌘V)";
+"MP3 (audio only)" = "MP3 (только звук)";
+"Video (mp4)" = "Видео (mp4)";
+"Download (%lld)" = "Скачать (%lld)";
+"Add to Queue (%lld)" = "Добавить в очередь (%lld)";
+
+/* Folder */
+"folder unavailable - is the drive plugged in?" = "папка недоступна - флешка не вставлена?";
+"Save To" = "Куда";
+"Drives" = "Флешки и диски";
+"Recent" = "Недавние";
+"Choose Folder…" = "Выбрать папку…";
+"Open in Finder" = "Открыть в Finder";
+"Save Here" = "Сохранять сюда";
+"Where to save? USB drives are under Locations in the sidebar." = "Куда сохранять? Флешки - слева в разделе «Места».";
+
+/* Drive cleaning */
+"Clean “%@”" = "Очистить «%@»";
+"Clean and Eject “%@”" = "Очистить и извлечь «%@»";
+"Cleaning the drive…" = "Чищу флешку…";
+"%@: removed %lld junk files, freed %@." = "%1$@: удалено мусорных файлов: %2$lld, освобождено %3$@.";
+"Tracks: %lld, none lost." = "Треков: %lld, ни один не пропал.";
+"Ejected - you can unplug it." = "Извлечена - можно вынимать.";
+
+/* Missing tools */
+"Not found: %@" = "Не найдено: %@";
+"YTGrab needs yt-dlp and ffmpeg. Install them with Homebrew:" = "YTGrab нужны yt-dlp и ffmpeg. Поставь их через Homebrew:";
+"Copy" = "Скопировать";
+"Check Again" = "Проверить снова";
+
+/* Downloads */
+"At once" = "Сразу";
+"How many links download at the same time" = "Сколько ссылок качается одновременно";
+"%lld of %lld done" = "Готово %lld из %lld";
+"Paused, %lld of %lld done" = "Пауза, готово %lld из %lld";
+"Downloaded %lld of %lld" = "Скачано %lld из %lld";
+"Pause" = "Пауза";
+"Resume" = "Продолжить";
+"paused" = "на паузе";
+"Cancel this download" = "Отменить эту загрузку";
+"Stop" = "Стоп";
+"Clear List" = "Очистить список";
+"queued" = "в очереди";
+"downloading" = "скачиваю";
+"converting to mp3" = "перевожу в mp3";
+"merging video and audio" = "склеиваю видео и звук";
+"private video, retrying with your Chrome sign-in" = "приватное видео, пробую со входом из Chrome";
+"stopped" = "остановлено";
+"failed, see the log" = "ошибка, подробности в логе";
+"the ytgrab script is missing from the app" = "в приложении нет скрипта ytgrab";
+"could not start ytgrab: %@" = "не запустился ytgrab: %@";
+"Show in Finder" = "Показать в Finder";
+
+/* Footer */
+"Launch at login" = "Запускать при входе";
+"Log" = "Лог";
+"Quit" = "Выйти";

@@ -1,0 +1,415 @@
+import AppKit
+import ServiceManagement
+import YTGrabCore
+
+struct Job: Identifiable {
+    enum State { case waiting, running, done, failed }
+
+    let id = UUID()
+    let url: String
+    // Taken when the link is queued, so changing the mode or folder later doesn't affect it.
+    let mode: String
+    let dest: String
+    var state = State.waiting
+    var progress = 0.0
+    var phase = ""
+    var title: String?
+    var file: String?
+    var error: String?
+
+    var displayName: String {
+        if let file { return (file as NSString).lastPathComponent }
+        if let title { return title }
+        return url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "www.", with: "")
+    }
+}
+
+struct CleanResult {
+    let drive: String
+    var files = 0
+    var freedKB = 0
+    var tracksBefore = 0
+    var tracksAfter = 0
+    var ejected = false
+    var error: String?
+}
+
+@MainActor
+final class Model: ObservableObject {
+    static let parallelChoices = [1, 2, 3, 5, 8, 10]
+
+    @Published var linksText = ""
+    @Published var mode: String {
+        didSet { store?.set(mode, forKey: "mode") }
+    }
+    @Published var dest: String {
+        didSet {
+            recent = Array(([dest] + recent.filter { $0 != dest }).prefix(5))
+            store?.set(dest, forKey: "dest")
+            store?.set(recent, forKey: "recent")
+        }
+    }
+    @Published var parallel: Int {
+        didSet {
+            store?.set(parallel, forKey: "parallel")
+            pump()
+        }
+    }
+    @Published var cleanResult: CleanResult?
+    @Published private(set) var recent: [String]
+    @Published private(set) var jobs: [Job] = []
+    @Published private(set) var isPaused = false
+    @Published private(set) var isCleaning = false
+    @Published private(set) var volumes: [URL] = []
+    @Published private(set) var missingTools: [String] = []
+    @Published private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
+
+    private let store: UserDefaults?
+    private var processes: [UUID: Process] = [:]
+    private var cancelled: Set<UUID> = []
+    private let script = Bundle.main.url(forResource: "ytgrab", withExtension: nil)
+    private let logPath = NSHomeDirectory() + "/Library/Logs/ytgrab.log"
+    // The same folders the ytgrab script puts on its PATH.
+    private let toolDirs = [NSHomeDirectory() + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+
+    init(store: UserDefaults? = .standard) {
+        self.store = store
+        mode = store?.string(forKey: "mode") ?? "mp3"
+        dest = store?.string(forKey: "dest") ?? NSHomeDirectory() + "/Downloads"
+        parallel = store?.object(forKey: "parallel") as? Int ?? 3
+        recent = store?.stringArray(forKey: "recent") ?? []
+        refreshVolumes()
+        checkTools()
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshVolumes() }
+            }
+        }
+    }
+
+    var links: [String] { Links.extract(from: linksText) }
+    var isRunning: Bool { jobs.contains { $0.state == .running || $0.state == .waiting } }
+    var runningCount: Int { jobs.filter { $0.state == .running }.count }
+    var finishedCount: Int { jobs.filter { $0.state == .done || $0.state == .failed }.count }
+    var doneCount: Int { jobs.filter { $0.state == .done }.count }
+
+    var destAvailable: Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: dest, isDirectory: &isDirectory) && isDirectory.boolValue
+            && FileManager.default.isWritableFile(atPath: dest)
+    }
+
+    /// The name of the drive the folder is on, nil for folders on the Mac itself.
+    var destDrive: String? {
+        guard dest.hasPrefix("/Volumes/") else { return nil }
+        return dest.dropFirst("/Volumes/".count).split(separator: "/").first.map(String.init)
+    }
+
+    // MARK: Queue
+
+    func download() {
+        let new = links.map { Job(url: $0, mode: mode, dest: dest) }
+        guard !new.isEmpty else { return }
+        if !isRunning { jobs.removeAll() }
+        jobs += new
+        linksText = ""
+        pump()
+    }
+
+    func togglePause() {
+        isPaused.toggle()
+        for process in processes.values {
+            Self.signalTree(process.processIdentifier, isPaused ? SIGSTOP : SIGCONT)
+        }
+        pump()
+    }
+
+    func cancel(_ job: Job) {
+        switch job.state {
+        case .waiting:
+            jobs.removeAll { $0.id == job.id }
+        case .running:
+            cancelled.insert(job.id)
+            if let process = processes[job.id] { Self.terminateTree(process.processIdentifier) }
+        case .done, .failed:
+            break
+        }
+    }
+
+    func stopAll() {
+        jobs.removeAll { $0.state == .waiting }
+        for (id, process) in processes {
+            cancelled.insert(id)
+            Self.terminateTree(process.processIdentifier)
+        }
+        isPaused = false
+    }
+
+    func clearJobs() {
+        if !isRunning { jobs.removeAll() }
+    }
+
+    private func pump() {
+        guard !isPaused else { return }
+        while runningCount < parallel, let job = jobs.first(where: { $0.state == .waiting }) {
+            start(job)
+        }
+    }
+
+    private func start(_ job: Job) {
+        update(job.id) { $0.state = .running }
+        guard let script else {
+            finish(job.id, code: -1, error: String(localized: "the ytgrab script is missing from the app"))
+            return
+        }
+        let process = Process()
+        process.executableURL = script
+        process.arguments = [job.mode, "-d", job.dest, job.url]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        let splitter = LineSplitter()
+        let id = job.id
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                // End of output: wait for the exit code here and not in terminationHandler,
+                // which can fire before the last lines (with the file name) are read.
+                handle.readabilityHandler = nil
+                process.waitUntilExit()
+                let code = process.terminationStatus
+                Task { @MainActor in self?.finish(id, code: code) }
+                return
+            }
+            let lines = splitter.feed(data)
+            Task { @MainActor in self?.handle(lines, for: id) }
+        }
+        do {
+            try process.run()
+            processes[id] = process
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            finish(id, code: -1, error: String(localized: "could not start ytgrab: \(error.localizedDescription)"))
+        }
+    }
+
+    private func finish(_ id: UUID, code: Int32, error: String? = nil) {
+        processes[id] = nil
+        let wasCancelled = cancelled.remove(id) != nil
+        update(id) { job in
+            if code == 0 {
+                job.state = .done
+                job.progress = 1
+            } else {
+                job.state = .failed
+                job.error = wasCancelled
+                    ? String(localized: "stopped")
+                    : error ?? job.error ?? String(localized: "failed, see the log")
+            }
+        }
+        pump()
+    }
+
+    private func handle(_ lines: [String], for id: UUID) {
+        update(id) { job in
+            for line in lines {
+                switch OutputLine(line) {
+                case .file(let path): job.file = path
+                case .error(let message): job.error = message
+                case .started(let title):
+                    job.title = title
+                    job.phase = String(localized: "downloading")
+                case .progress(let value): job.progress = value
+                case .converting: job.phase = String(localized: "converting to mp3")
+                case .merging: job.phase = String(localized: "merging video and audio")
+                case .retryingWithSignIn:
+                    job.phase = String(localized: "private video, retrying with your Chrome sign-in")
+                    job.error = nil
+                case .cleaned, .ejected, .other: break
+                }
+            }
+        }
+    }
+
+    private func update(_ id: UUID, _ change: (inout Job) -> Void) {
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        change(&jobs[index])
+    }
+
+    // ytgrab runs yt-dlp, which runs ffmpeg: pausing or stopping only ytgrab would leave the
+    // download going, so every signal goes to the whole tree.
+    private static func signalTree(_ pid: pid_t, _ signal: Int32) {
+        for process in tree(of: pid) { kill(process, signal) }
+    }
+
+    private static func terminateTree(_ pid: pid_t) {
+        let all = tree(of: pid)
+        for process in all { kill(process, SIGTERM) }
+        // A paused process acts on SIGTERM only once it runs again.
+        for process in all { kill(process, SIGCONT) }
+    }
+
+    private static func tree(of pid: pid_t) -> [pid_t] {
+        var all = [pid]
+        var index = 0
+        while index < all.count {
+            all += children(of: all[index])
+            index += 1
+        }
+        return all
+    }
+
+    private static func children(of pid: pid_t) -> [pid_t] {
+        let pgrep = Process()
+        pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        pgrep.arguments = ["-P", String(pid)]
+        let pipe = Pipe()
+        pgrep.standardOutput = pipe
+        guard (try? pgrep.run()) != nil else { return [] }
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        pgrep.waitUntilExit()
+        return String(decoding: output, as: UTF8.self).split(separator: "\n").compactMap { pid_t($0) }
+    }
+
+    // MARK: Drive cleaning
+
+    func cleanDrive(eject: Bool) {
+        guard let drive = destDrive, let script, !isCleaning else { return }
+        isCleaning = true
+        cleanResult = nil
+        let root = "/Volumes/" + drive
+        Task.detached { [weak self] in
+            let process = Process()
+            process.executableURL = script
+            process.arguments = ["clean"] + (eject ? ["--eject"] : []) + [root]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            var lines: [String] = []
+            if (try? process.run()) != nil {
+                let output = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                lines = String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
+            }
+            await self?.finishCleaning(drive: drive, lines: lines)
+        }
+    }
+
+    private func finishCleaning(drive: String, lines: [String]) {
+        var result = CleanResult(drive: drive)
+        var cleaned = false
+        for line in lines {
+            switch OutputLine(line) {
+            case let .cleaned(files, freedKB, before, after):
+                result.files = files
+                result.freedKB = freedKB
+                result.tracksBefore = before
+                result.tracksAfter = after
+                cleaned = true
+            case .ejected: result.ejected = true
+            case .error(let message): result.error = message
+            default: break
+            }
+        }
+        if !cleaned && result.error == nil { result.error = String(localized: "failed, see the log") }
+        cleanResult = result
+        isCleaning = false
+        refreshVolumes()
+    }
+
+    // MARK: Folders, tools, settings
+
+    func refreshVolumes() {
+        let keys: [URLResourceKey] = [.volumeIsInternalKey]
+        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
+        // External and writable: USB drives and disks, but not mounted .dmg images, which are read-only.
+        volumes = urls.filter { url in
+            guard url.path.hasPrefix("/Volumes/"),
+                  (try? url.resourceValues(forKeys: Set(keys)))?.volumeIsInternal != true
+            else { return false }
+            return FileManager.default.isWritableFile(atPath: url.path)
+        }
+        objectWillChange.send()
+    }
+
+    func checkTools() {
+        missingTools = ["yt-dlp", "ffmpeg"].filter { tool in
+            !toolDirs.contains { FileManager.default.isExecutableFile(atPath: "\($0)/\(tool)") }
+        }
+    }
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = String(localized: "Save Here")
+        panel.message = String(localized: "Where to save? USB drives are under Locations in the sidebar.")
+        panel.directoryURL = URL(fileURLWithPath: destAvailable ? dest : volumes.first?.path ?? NSHomeDirectory() + "/Downloads")
+        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        if panel.runModal() == .OK, let url = panel.url { dest = url.path }
+    }
+
+    func paste() {
+        guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        linksText += (linksText.isEmpty || linksText.hasSuffix("\n") ? "" : "\n") + text
+    }
+
+    func copyInstallCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("brew install yt-dlp ffmpeg", forType: .string)
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("YTGrab: launch at login: \(error)")
+        }
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func reveal(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+    func openFolder() { NSWorkspace.shared.open(URL(fileURLWithPath: dest)) }
+    func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
+
+    func quit() {
+        stopAll()
+        NSApp.terminate(nil)
+    }
+
+    nonisolated static func prettyPath(_ path: String) -> String {
+        if path.hasPrefix("/Volumes/") { return String(path.dropFirst("/Volumes/".count)) }
+        return path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+    }
+
+    // MARK: Demo
+
+    static func demo() -> Model {
+        let model = Model(store: nil)
+        model.missingTools = []
+        model.dest = NSHomeDirectory() + "/Music"
+        model.parallel = 3
+        model.linksText = "https://www.youtube.com/watch?v=aaaaaaaaaaa\nhttps://youtu.be/bbbbbbbbbbb"
+        var done = Job(url: "", mode: "mp3", dest: model.dest)
+        done.state = .done
+        done.file = model.dest + "/Weekend in the mountains.mp3"
+        var failed = Job(url: "https://www.youtube.com/watch?v=ddddddddddd", mode: "mp3", dest: model.dest)
+        failed.state = .failed
+        failed.error = "Video unavailable"
+        var first = Job(url: "", mode: "mp3", dest: model.dest)
+        first.state = .running
+        first.title = "Cooking stream, part 2"
+        first.progress = 0.62
+        first.phase = String(localized: "downloading")
+        var second = Job(url: "", mode: "mp3", dest: model.dest)
+        second.state = .running
+        second.title = "Morning run by the sea"
+        second.progress = 1
+        second.phase = String(localized: "converting to mp3")
+        let waiting = Job(url: "https://www.youtube.com/watch?v=ccccccccccc", mode: "mp3", dest: model.dest)
+        model.jobs = [done, failed, first, second, waiting]
+        return model
+    }
+}
