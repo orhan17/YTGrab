@@ -40,13 +40,15 @@ You can also open `Package.swift` in Xcode.
 
 - `Resources/ytgrab` - the bash engine. Anything about how files are downloaded, named or
   converted belongs here. It must stay compatible with the bash 3.2 that ships with macOS.
-- `Sources/YTGrabCore` - pure logic with tests: link parsing and output parsing.
+- `Sources/YTGrabCore` - pure logic with tests: link parsing, output parsing and drive cleaning.
+  `ytgrab clean` runs the app's own binary (`YTGrab clean …`), so Terminal and the app clean
+  drives with the same code. Test cleaning changes on a real FAT or exFAT drive or disk image,
+  not only on the Mac's disk: APFS behaves differently (see the pitfalls in the README).
 - `Sources/YTGrab` - the menu bar app (SwiftUI).
 - `Resources/*.lproj` - translations.
 
 The script and the app talk through a few output lines (`File: …`, `ERROR: …`,
-`--- sign-in needed…`, `CLEANED …`, `EJECTED`) and yt-dlp's own `[download]`, `[ExtractAudio]`
-and `[Merger]` lines.
+`--- sign-in needed…`) and yt-dlp's own `[download]`, `[ExtractAudio]` and `[Merger]` lines.
 If you change one side, update `Output.swift` and its tests.
 
 The link rules exist twice, as sed in `Resources/ytgrab` and in `Links.swift`. Keep them in sync.

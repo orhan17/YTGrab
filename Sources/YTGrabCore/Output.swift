@@ -9,20 +9,11 @@ public enum OutputLine: Equatable {
     case converting
     case merging
     case retryingWithSignIn
-    case cleaned(files: Int, freedKB: Int, tracksBefore: Int, tracksAfter: Int)
-    case ejected
     case other
 
     public init(_ line: String) {
         let destination = "[download] Destination: "
-        if line.hasPrefix("CLEANED ") {
-            let numbers = line.split(separator: " ").dropFirst().compactMap { Int($0) }
-            self = numbers.count == 4
-                ? .cleaned(files: numbers[0], freedKB: numbers[1], tracksBefore: numbers[2], tracksAfter: numbers[3])
-                : .other
-        } else if line == "EJECTED" {
-            self = .ejected
-        } else if line.hasPrefix("File: ") {
+        if line.hasPrefix("File: ") {
             self = .file(String(line.dropFirst("File: ".count)))
         } else if line.hasPrefix("ERROR:") {
             self = .error(Self.shortError(line))

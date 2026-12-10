@@ -16,12 +16,6 @@ import Testing
     #expect(OutputLine("[youtube] abc: Downloading webpage") == .other)
 }
 
-@Test func parsesDriveCleaning() {
-    #expect(OutputLine("CLEANED 37 1184 120 120") == .cleaned(files: 37, freedKB: 1184, tracksBefore: 120, tracksAfter: 120))
-    #expect(OutputLine("CLEANED 37 oops") == .other)
-    #expect(OutputLine("EJECTED") == .ejected)
-}
-
 @Test func splitsOnCarriageReturnsAndNewlines() {
     let splitter = LineSplitter()
     #expect(splitter.feed(Array("[download]  10%\r[download]  20%\rhalf".utf8)) == ["[download]  10%", "[download]  20%"])

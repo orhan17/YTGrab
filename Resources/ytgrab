@@ -1,7 +1,7 @@
 #!/bin/bash
 # ytgrab - downloads your own YouTube videos as mp3 or mp4 into a folder, one link or a whole batch,
 # and cleans macOS junk off USB drives. The YTGrab app runs it and reads its output; it also works
-# on its own in Terminal.
+# on its own in Terminal. Cleaning is done by the app's own binary, so both use the same code.
 # Written for the system bash 3.2: no mapfile, no set -u (empty arrays would trip it).
 
 set -o pipefail
@@ -10,14 +10,15 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/us
 usage() {
   cat >&2 <<'EOF'
 usage: ytgrab mp3|video [-d FOLDER] [-f FILE] LINK...
-       ytgrab clean [--eject] DRIVE
+       ytgrab clean [--scan] [--eject] [DRIVE]
 
   mp3        audio only: best quality mp3 with the video thumbnail as cover art
   video      mp4 in H.264: plays on TVs, car stereos and in QuickTime
   -d FOLDER  where to save (default ~/Downloads); a folder on a USB drive works too
   -f FILE    read links from a text file
-  clean      remove the files macOS leaves on a USB drive (._*, .DS_Store, .fseventsd);
-             --eject also ejects it afterwards
+  clean      remove the files macOS leaves on a USB drive (._*, .DS_Store, .fseventsd), check
+             that no track was lost and show the space freed; --scan only counts them,
+             --eject also ejects the drive. Without DRIVE it finds the plugged-in USB drive.
 
 Links can be arguments, space separated or one per line, mixed with any other text.
 Log: ~/Library/Logs/ytgrab.log
@@ -31,65 +32,19 @@ fail() { echo "ERROR: $1" >&2; exit 1; }
 log="$HOME/Library/Logs/ytgrab.log"
 mkdir -p "$(dirname "$log")"; touch "$log"
 
-# --- ytgrab clean [--eject] DRIVE ----------------------------------------------------------
+# The app's binary sits next to this script inside YTGrab.app; ~/.local/bin/ytgrab is a link to it.
+self="$0"
+if [[ -L "$self" ]]; then
+  target=$(readlink "$self")
+  [[ "$target" == /* ]] && self="$target" || self="$(dirname "$self")/$target"
+fi
+app_bin="$(cd "$(dirname "$self")/../MacOS" 2>/dev/null && pwd)/YTGrab"
+[[ -x "$app_bin" ]] || app_bin=""
 
-clean_drive() {
-  local eject=0 root=""
-  while (( $# )); do
-    case "$1" in
-      --eject) eject=1 ;;
-      *)       root="$1" ;;
-    esac
-    shift
-  done
-  [[ "$root" == /Volumes/?* ]] || fail "clean works only on drives in /Volumes"
-  root="/Volumes/$(cut -d/ -f1 <<< "${root#/Volumes/}")"
-  [[ -d "$root" && -w "$root" ]] || fail "can't write to $root - is the drive plugged in?"
-
-  # .Spotlight-V100 and .Trashes can't be read anyway, so find would only print permission errors;
-  # System Volume Information belongs to Windows. None of them is searched.
-  # .metadata_never_index is kept: it stops Spotlight from indexing the drive again.
-  local skip=( \( -name .Spotlight-V100 -o -name .Trashes -o -name 'System Volume Information' \) -prune -o )
-  local media=( \( -iname '*.mp3' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.flac' -o -iname '*.wav'
-                   -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.wma' -o -iname '*.aif*'
-                   -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.mkv' -o -iname '*.avi'
-                   -o -iname '*.webm' \) )
-  count_tracks() { find "$root" "${skip[@]}" -type f ! -name '._*' "${media[@]}" -print 2>/dev/null | wc -l | tr -d ' '; }
-  free_kb() { df -k "$root" | awk 'NR == 2 { print $4 }'; }
-
-  local tracks_before free_before files tracks_after free_after freed
-  tracks_before=$(count_tracks)
-  free_before=$(free_kb)
-
-  # ._name files are AppleDouble metadata; car stereos list them as empty tracks.
-  # -exec rm and not -delete: -delete implies -depth, and with -depth -prune does nothing,
-  # so find would walk into .Spotlight-V100 after all.
-  files=$(find "$root" "${skip[@]}" -type f \( -name '._*' -o -name .DS_Store \) -print -exec rm -f {} + 2>/dev/null \
-          | wc -l | tr -d ' ')
-  if [[ -d "$root/.fseventsd" ]]; then
-    rm -rf "$root/.fseventsd" && files=$((files + 1))
-  fi
-  sync
-
-  tracks_after=$(count_tracks)
-  free_after=$(free_kb)
-  freed=$(( free_after > free_before ? free_after - free_before : 0 ))
-
-  echo "CLEANED $files $freed $tracks_before $tracks_after"
-  awk -v f="$files" -v k="$freed" -v a="$tracks_before" -v b="$tracks_after" -v d="$root" 'BEGIN {
-    size = k >= 1024 ? sprintf("%.1f MB", k / 1024) : sprintf("%d KB", k)
-    printf "%s: removed %d junk files, freed %s; tracks before %d, after %d\n", d, f, size, a, b
-  }' | tee -a "$log"
-  (( tracks_before == tracks_after )) || fail "the number of tracks changed: $tracks_before -> $tracks_after"
-
-  if (( eject )); then
-    diskutil eject "$root" >/dev/null 2>&1 || fail "couldn't eject $root - is a file on it still open?"
-    echo "EJECTED"
-  fi
-  exit 0
-}
-
-[[ "${1:-}" == clean ]] && { shift; clean_drive "$@"; }
+if [[ "${1:-}" == clean ]]; then
+  [[ -n "$app_bin" ]] || fail "ytgrab clean comes with the YTGrab app - install it into /Applications"
+  exec "$app_bin" "$@"
+fi
 
 # --- ytgrab mp3|video ... -------------------------------------------------------------------
 
@@ -161,7 +116,6 @@ grab() {
   return "${PIPESTATUS[0]}"
 }
 
-marker="$tmp/start"; touch "$marker"
 ok=0; failed=""
 echo "=== $(date '+%F %T') $mode, $n link(s) -> $dest" >> "$log"
 
@@ -187,8 +141,11 @@ for url in "${urls[@]}"; do
   fi
 done
 
-# macOS writes ._name files next to new files on FAT and exFAT drives.
-[[ "$dest" == /Volumes/* ]] && find "$dest" -maxdepth 1 -type f -name '._*' -newer "$marker" -exec rm -f {} + 2>/dev/null
+# macOS writes ._name files next to new files on FAT and exFAT drives. Not with find and rm:
+# on exFAT, rm can't delete names with accents the way find lists them (see DriveCleaner.swift).
+if [[ "$dest" == /Volumes/* && -n "$app_bin" ]]; then
+  "$app_bin" tidy "$dest" 2>&1 | tee -a "$log"
+fi
 
 echo
 echo "Downloaded $ok of $n to $dest"

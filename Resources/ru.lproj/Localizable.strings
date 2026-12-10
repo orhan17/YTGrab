@@ -21,12 +21,27 @@
 "Where to save? USB drives are under Locations in the sidebar." = "Куда сохранять? Флешки - слева в разделе «Места».";
 
 /* Drive cleaning */
-"Clean “%@”" = "Очистить «%@»";
-"Clean and Eject “%@”" = "Очистить и извлечь «%@»";
-"Cleaning the drive…" = "Чищу флешку…";
-"%@: removed %lld junk files, freed %@." = "%1$@: удалено мусорных файлов: %2$lld, освобождено %3$@.";
-"Tracks: %lld, none lost." = "Треков: %lld, ни один не пропал.";
+"Clean “%@”…" = "Очистить «%@»…";
+"Checking “%@”…" = "Проверяю «%@»…";
+"Cleaning “%@”…" = "Чищу «%@»…";
+"Tracks: %lld" = "Треков: %lld";
+"No macOS junk found." = "Мусора от macOS нет.";
+"Junk: %lld items, %@" = "Мусора: %1$lld шт., %2$@";
+"Couldn't read:" = "Не удалось прочитать:";
+"Clean" = "Очистить";
+"Clean and Eject" = "Очистить и извлечь";
+"Eject" = "Извлечь";
+"Cancel" = "Отмена";
+"Close" = "Закрыть";
+"Removed %lld of %lld, freed %@." = "Удалено %1$lld из %2$lld, освобождено %3$@.";
+"Tracks: %lld before, %lld after - none lost." = "Треков: было %1$lld, стало %2$lld - ничего не пропало.";
+"Tracks: %lld before, %lld after - check the drive!" = "Треков: было %1$lld, стало %2$lld - проверь флешку!";
+"No ._ files left." = "Файлов ._ не осталось.";
+"Still there:" = "Не удалились:";
+"Not deleted:" = "Не удалось удалить:";
+"and %lld more - see the log" = "и ещё %lld - подробности в логе";
 "Ejected - you can unplug it." = "Извлечена - можно вынимать.";
+"Couldn't eject: %@" = "Не удалось извлечь: %@";
 
 /* Missing tools */
 "Not found: %@" = "Не найдено: %@";
@@ -55,7 +70,6 @@
 "merging video and audio" = "склеиваю видео и звук";
 "private video, retrying with your Chrome sign-in" = "приватное видео, пробую со входом из Chrome";
 "stopped" = "остановлено";
-"failed, see the log" = "ошибка, подробности в логе";
 "the ytgrab script is missing from the app" = "в приложении нет скрипта ytgrab";
 "could not start ytgrab: %@" = "не запустился ytgrab: %@";
 "Show in Finder" = "Показать в Finder";

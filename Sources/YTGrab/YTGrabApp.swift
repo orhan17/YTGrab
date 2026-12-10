@@ -2,6 +2,16 @@ import AppKit
 import SwiftUI
 
 @main
+enum Main {
+    @MainActor static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        if let command = args.first, ["clean", "tidy"].contains(command) {
+            exit(CleanCommand.run(args))
+        }
+        YTGrabApp.main()
+    }
+}
+
 struct YTGrabApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = Model()
@@ -35,8 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var demoWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if CommandLine.arguments.contains("--demo-window") {
-            demoWindow = DemoWindow.show()
+        let args = CommandLine.arguments
+        if args.contains("--demo-window") {
+            // --demo-clean scanned|finished|leftovers shows the drive cleaning box in that state.
+            let clean = args.firstIndex(of: "--demo-clean").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+            demoWindow = DemoWindow.show(clean: clean)
         }
     }
 }
@@ -44,9 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// `--demo-window` shows the panel with sample downloads in a plain window, so
 /// scripts/snapshot.sh can capture it for the README. It prints the window number.
 enum DemoWindow {
-    @MainActor static func show() -> NSWindow {
+    @MainActor static func show(clean: String?) -> NSWindow {
         let panel = PanelView()
-            .environmentObject(Model.demo())
+            .environmentObject(Model.demo(clean: clean))
             .background(Color(nsColor: .windowBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 12))
         let host = NSHostingView(rootView: panel)

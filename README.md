@@ -69,7 +69,8 @@ If macOS says the app "is damaged and can't be opened", run
    **Pause** freezes every download and **Resume** continues where it stopped; **⊗** cancels one link,
    **Stop** cancels all of them. **↻** on a failed link downloads it again, and once the queue is
    done, **Retry** re-queues every failed link at once.
-6. Saving to a USB drive? When the downloads are finished, open **Save To** → **Clean and Eject**.
+6. Saving to a USB drive? When the downloads are finished, open **Save To** → **Clean "DRIVE"…**
+   and click **Clean and Eject**.
 
 The first time you save to a USB drive, macOS asks whether YTGrab may access removable volumes:
 click **Allow**.
@@ -78,16 +79,20 @@ click **Allow**.
 
 macOS writes hidden files to every USB drive it touches: a `._name` twin for each file, `.DS_Store`
 in every folder and a `.fseventsd` folder. Macs hide them, but car stereos, TVs and Windows show
-`._song.mp3` as a broken or empty track. **Save To** → **Clean "DRIVE"** removes, on the whole drive:
+`._song.mp3` as a broken or empty track. **Save To** → **Clean "DRIVE"…** first shows how many
+tracks the drive has and how much junk; **Clean** then removes, on the whole drive:
 
 - all `._*` files, in every folder;
 - all `.DS_Store` files;
 - the `.fseventsd` folder.
 
 It leaves alone `.metadata_never_index` (it keeps Spotlight from indexing the drive),
-`System Volume Information` (Windows), and `.Spotlight-V100` and `.Trashes`. It counts the real
-tracks before and after - audio and video files - and reports how much space was freed. **Clean and
-Eject** also ejects the drive, so macOS has no chance to write new junk before you unplug it.
+`System Volume Information` (Windows), and `.Spotlight-V100` and `.Trashes`. Afterwards it counts
+the tracks again (audio and video files) and walks the whole drive once more: if a `._` file is
+still there, you see its full path and the error deleting it gave, nothing fails silently. It also
+shows how much space was freed. **Clean and Eject** ejects the drive as well, so macOS has no chance
+to write new junk before you unplug it. Only USB drives and external disks are offered: never the
+Mac's own disk, Recovery or a mounted disk image.
 
 ## Features
 
@@ -133,7 +138,8 @@ ln -s /Applications/YTGrab.app/Contents/Resources/ytgrab /usr/local/bin/ytgrab  
 
 ytgrab mp3 -d "/Volumes/USB/Music" LINK1 LINK2 ...
 ytgrab video -f links.txt          # links from a text file, saved to ~/Downloads
-ytgrab clean --eject /Volumes/USB  # remove macOS junk from the drive, then eject it
+ytgrab clean --scan                # count tracks and junk on the plugged-in USB drive
+ytgrab clean --eject /Volumes/USB  # remove macOS junk from that drive, then eject it
 ```
 
 From the command line the links of one call download one after another; the app runs several calls at once.
@@ -164,10 +170,13 @@ swift scripts/make-icon.swift # redraw Resources/AppIcon.icns and docs/icon.png
 
 | File | Role |
 |---|---|
-| `Resources/ytgrab` | The engine: finds the links, runs yt-dlp for each one, retries private videos with Chrome cookies, cleans USB drives, prints `File:`, `CLEANED` and `ERROR:` lines |
+| `Resources/ytgrab` | The download engine: finds the links, runs yt-dlp for each one, retries private videos with Chrome cookies, prints `File:` and `ERROR:` lines; `ytgrab clean` hands over to the app's binary |
 | `Sources/YTGrabCore/Links.swift` | Finds YouTube links in any text and reduces each video to one canonical link |
-| `Sources/YTGrabCore/Output.swift` | Turns the script's output into progress, titles, file names, cleaning results and errors; splits the byte stream into lines |
-| `Sources/YTGrab/Model.swift` | The queue: runs one script per link, several at once, pauses and stops process trees, cleans and ejects drives, keeps settings |
+| `Sources/YTGrabCore/Output.swift` | Turns the script's output into progress, titles, file names and errors; splits the byte stream into lines |
+| `Sources/YTGrabCore/DriveCleaner.swift` | Counts tracks and junk on a drive, deletes the junk, checks the result |
+| `Sources/YTGrab/Drives.swift` | Tells USB drives from the Mac's own disks and disk images, ejects them |
+| `Sources/YTGrab/CleanCommand.swift` | `ytgrab clean` and the tidy-up after downloads, run by the app's binary |
+| `Sources/YTGrab/Model.swift` | The queue: runs one script per link, several at once, pauses and stops process trees, scans and cleans drives, keeps settings |
 | `Sources/YTGrab/PanelView.swift` | The SwiftUI panel that opens from the menu bar |
 | `Sources/YTGrab/YTGrabApp.swift` | The `MenuBarExtra` app, its icon with a `2/5` counter, and the demo window for screenshots |
 
@@ -186,8 +195,16 @@ Design decisions and pitfalls:
   acts on `SIGTERM` only once it runs again.
 - **One temp folder per run.** Parallel runs would otherwise share part files when two videos
   have the same title.
-- **`find -exec rm`, not `find -delete`.** `-delete` implies `-depth`, and with `-depth` `-prune`
-  does nothing: cleaning would walk into `.Spotlight-V100` after all.
+- **Cleaning walks the drive with `readdir`, not FileManager.** On FAT and exFAT drives the kernel
+  hides `._` files from the call FileManager lists folders with, so it finds none of them.
+- **Names with accents on exFAT.** macOS lists them decomposed (NFD: `e` + a combining accent).
+  `stat` with that name works, but on macOS 27's exFAT driver `unlink` with the very same name fails
+  with "No such file or directory", while the precomposed name (NFC) works. So every file is first
+  deleted by the exact name `readdir` returned, and only if that fails this way, by the other
+  form - after checking that both names lead to the same file. `rm -f` hid this error, and the
+  first version left exactly the `._` files of songs like "Millénaire" or "Sinéad O'Connor".
+- **Disk images are told apart by their model.** DiskArbitration gives a mounted .dmg no "internal"
+  flag at all; its model is "Disk Image".
 - **H.264, not the best codec.** YouTube's best streams are VP9 or AV1, which many TVs and car
   stereos can't play. H.264 tops out at 1080p but plays everywhere.
 - **An English `.lproj` is required.** With `ru.lproj` as the only localization, macOS would show

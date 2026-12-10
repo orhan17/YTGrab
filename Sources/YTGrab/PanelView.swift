@@ -1,4 +1,5 @@
 import SwiftUI
+import YTGrabCore
 
 struct PanelView: View {
     @EnvironmentObject var m: Model
@@ -41,13 +42,7 @@ struct PanelView: View {
             }
 
             folderRow
-            if m.isCleaning {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Cleaning the drive…").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if let result = m.cleanResult { cleanBanner(result) }
+            if let stage = m.cleaning { cleanBox(stage) }
 
             Button {
                 m.download()
@@ -58,7 +53,7 @@ struct PanelView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .keyboardShortcut(.return, modifiers: .command)
-            .disabled(count == 0 || !m.destAvailable || !m.missingTools.isEmpty)
+            .disabled(count == 0 || !m.destAvailable || !m.missingTools.isEmpty || m.isCleaning)
 
             if !m.jobs.isEmpty {
                 Divider()
@@ -142,43 +137,128 @@ struct PanelView: View {
                 Divider()
                 Button("Choose Folder…") { m.chooseFolder() }
                 Button("Open in Finder") { m.openFolder() }.disabled(!m.destAvailable)
-                if let drive = m.destDrive {
+                if let drive = m.cleanableDrive {
                     Divider()
-                    Group {
-                        Button("Clean “\(drive)”") { m.cleanDrive(eject: false) }
-                        Button("Clean and Eject “\(drive)”") { m.cleanDrive(eject: true) }
-                    }
-                    .disabled(!m.destAvailable || m.isRunning || m.isCleaning)
+                    Button("Clean “\(drive.name)”…") { m.scanDrive() }
+                        .disabled(m.isRunning || m.isCleaning)
                 }
             }
             .fixedSize()
         }
     }
 
-    private func cleanBanner(_ result: CleanResult) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: result.error == nil ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(result.error == nil ? Color.green : Color.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                if let error = result.error {
-                    Text(verbatim: "\(result.drive): \(error)")
+    // MARK: Drive cleaning
+
+    @ViewBuilder
+    private func cleanBox(_ stage: CleanStage) -> some View {
+        switch stage {
+        case .scanning(let drive):
+            busyRow(Text("Checking “\(drive)”…"))
+        case .cleaning(let drive):
+            busyRow(Text("Cleaning “\(drive)”…"))
+        case let .scanned(drive, _, scan):
+            box(icon: "externaldrive", color: .secondary) {
+                Text(verbatim: drive).fontWeight(.semibold)
+                Text("Tracks: \(scan.tracks)")
+                if scan.junkCount == 0 {
+                    Text("No macOS junk found.")
                 } else {
-                    let freed = ByteCountFormatter.string(fromByteCount: Int64(result.freedKB) * 1024, countStyle: .file)
-                    Text("\(result.drive): removed \(result.files) junk files, freed \(freed).")
-                    Text("Tracks: \(result.tracksAfter), none lost.").foregroundStyle(.secondary)
-                    if result.ejected {
-                        Text("Ejected - you can unplug it.").foregroundStyle(.secondary)
+                    Text("Junk: \(scan.junkCount) items, \(size(scan.junkBytes))")
+                    Text(verbatim: "._*: \(scan.appleDouble.count)   .DS_Store: \(scan.dsStore.count)   .fseventsd: \(scan.hasFseventsd ? 1 : 0)")
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                problems(Text("Couldn't read:"), scan.problems)
+                HStack {
+                    if scan.junkCount > 0 {
+                        Button("Clean") { m.cleanDrive(eject: false) }
+                        Button("Clean and Eject") { m.cleanDrive(eject: true) }
+                        Spacer()
+                        Button("Cancel", action: m.closeCleaning)
+                    } else {
+                        Button("Eject") { m.cleanDrive(eject: true) }
+                        Spacer()
+                        Button("Close", action: m.closeCleaning)
                     }
                 }
-            }
-            .font(.caption)
-            Spacer(minLength: 0)
-            Button { m.cleanResult = nil } label: { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
                 .controlSize(.small)
+                .padding(.top, 2)
+                .disabled(m.isRunning)
+            }
+        case let .finished(drive, report, ejected):
+            box(icon: report.succeeded ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
+                color: report.succeeded ? .green : .orange, closable: true) {
+                Text(verbatim: drive).fontWeight(.semibold)
+                Text("Removed \(report.removed) of \(report.before.junkCount), freed \(size(report.freedBytes)).")
+                if report.tracksKept {
+                    Text("Tracks: \(report.before.tracks) before, \(report.after.tracks) after - none lost.")
+                } else {
+                    Text("Tracks: \(report.before.tracks) before, \(report.after.tracks) after - check the drive!")
+                        .foregroundStyle(.red)
+                }
+                if report.leftovers.isEmpty { Text("No ._ files left.") }
+                problems(Text("Still there:"), report.leftovers)
+                problems(Text("Not deleted:"), report.otherFailures)
+                switch ejected {
+                case .done: Text("Ejected - you can unplug it.")
+                case .failed(let reason): Text("Couldn't eject: \(reason)").foregroundStyle(.orange)
+                case nil: EmptyView()
+                }
+            }
+        case let .failed(drive, message):
+            box(icon: "exclamationmark.triangle.fill", color: .orange, closable: true) {
+                Text(verbatim: "\(drive): \(message)")
+            }
+        }
+    }
+
+    private func busyRow(_ text: Text) -> some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            text.font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func box<Content: View>(
+        icon: String, color: Color, closable: Bool = false, @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 3) { content() }
+                .font(.caption)
+            Spacer(minLength: 0)
+            if closable {
+                Button(action: m.closeCleaning) { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+            }
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
+    }
+
+    /// Full path and error of each file, so nothing fails silently; the log has all of them.
+    @ViewBuilder
+    private func problems(_ title: Text, _ list: [DriveCleaner.Problem]) -> some View {
+        if !list.isEmpty {
+            title.foregroundStyle(.orange)
+            ForEach(Array(list.prefix(5).enumerated()), id: \.offset) { _, problem in
+                Text(verbatim: "\(problem.path)\n\(problem.reason)")
+                    .font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if list.count > 5 {
+                HStack {
+                    Text("and \(list.count - 5) more - see the log")
+                    Button("Log", action: m.openLog).controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private var jobsSection: some View {
