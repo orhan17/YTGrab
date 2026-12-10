@@ -199,6 +199,10 @@ struct PanelView: View {
                     Button(m.isPaused ? LocalizedStringKey("Resume") : LocalizedStringKey("Pause"), action: m.togglePause)
                     Button("Stop", action: m.stopAll)
                 } else {
+                    if m.failedCount > 0 {
+                        Button("Retry (\(m.failedCount))", action: m.retryFailed)
+                            .help("Download the failed links again")
+                    }
                     Button("Clear List", action: m.clearJobs)
                 }
             }
@@ -260,6 +264,11 @@ struct JobRow: View {
                 Button { m.reveal(file) } label: { Image(systemName: "magnifyingglass") }
                     .buttonStyle(.borderless)
                     .help("Show in Finder")
+            }
+            if job.state == .failed {
+                Button { m.retry(job) } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                    .help("Download again")
             }
             if job.state == .waiting || job.state == .running {
                 Button { m.cancel(job) } label: { Image(systemName: "xmark.circle") }

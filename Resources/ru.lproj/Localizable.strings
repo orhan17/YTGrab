@@ -44,6 +44,9 @@
 "Resume" = "Продолжить";
 "paused" = "на паузе";
 "Cancel this download" = "Отменить эту загрузку";
+"Download again" = "Скачать заново";
+"Retry (%lld)" = "Повторить (%lld)";
+"Download the failed links again" = "Скачать заново все, что не скачалось";
 "Stop" = "Стоп";
 "Clear List" = "Очистить список";
 "queued" = "в очереди";

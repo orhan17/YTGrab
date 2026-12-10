@@ -67,7 +67,8 @@ If macOS says the app "is damaged and can't be opened", run
 5. Click **Download** (or press ⌘Return). Each link shows its progress; the magnifier on a finished
    one shows the file in Finder. You can paste more links while it works - they join the queue.
    **Pause** freezes every download and **Resume** continues where it stopped; **⊗** cancels one link,
-   **Stop** cancels all of them.
+   **Stop** cancels all of them. **↻** on a failed link downloads it again, and once the queue is
+   done, **Retry** re-queues every failed link at once.
 6. Saving to a USB drive? When the downloads are finished, open **Save To** → **Clean and Eject**.
 
 The first time you save to a USB drive, macOS asks whether YTGrab may access removable volumes:
@@ -101,6 +102,7 @@ Eject** also ejects the drive, so macOS has no chance to write new junk before y
   (macOS asks once for access to "Chrome Safe Storage" in the keychain).
 - **Parallel downloads**, 1 to 10 at once (3 by default), with a queue for the rest.
 - **Pause and resume** the whole batch, cancel a single link or stop everything.
+- **Retry** a failed link with one click, or all failed links at once.
 - **USB drive cleaning** with a track count check, and eject in the same click.
 - Remembers the folder and the mode, lists plugged-in drives and recent folders, and warns
   when the chosen USB drive is not plugged in.

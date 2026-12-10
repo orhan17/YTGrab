@@ -93,6 +93,7 @@ final class Model: ObservableObject {
     var runningCount: Int { jobs.filter { $0.state == .running }.count }
     var finishedCount: Int { jobs.filter { $0.state == .done || $0.state == .failed }.count }
     var doneCount: Int { jobs.filter { $0.state == .done }.count }
+    var failedCount: Int { jobs.filter { $0.state == .failed }.count }
 
     var destAvailable: Bool {
         var isDirectory: ObjCBool = false
@@ -134,6 +135,27 @@ final class Model: ObservableObject {
             if let process = processes[job.id] { Self.terminateTree(process.processIdentifier) }
         case .done, .failed:
             break
+        }
+    }
+
+    /// Queues a failed link again, with the folder and mode it was first queued with.
+    func retry(_ job: Job) {
+        requeue(job.id)
+        pump()
+    }
+
+    func retryFailed() {
+        for job in jobs where job.state == .failed { requeue(job.id) }
+        pump()
+    }
+
+    private func requeue(_ id: UUID) {
+        update(id) { job in
+            guard job.state == .failed else { return }
+            job.state = .waiting
+            job.progress = 0
+            job.phase = ""
+            job.error = nil
         }
     }
 
@@ -389,6 +411,7 @@ final class Model: ObservableObject {
     static func demo() -> Model {
         let model = Model(store: nil)
         model.missingTools = []
+        model.launchAtLogin = false
         model.dest = NSHomeDirectory() + "/Music"
         model.parallel = 3
         model.linksText = "https://www.youtube.com/watch?v=aaaaaaaaaaa\nhttps://youtu.be/bbbbbbbbbbb"

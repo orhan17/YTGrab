@@ -4,32 +4,32 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
-	<key>CFBundleLocalizations</key>
-	<array>
-		<string>en</string>
-		<string>ru</string>
-	</array>
 	<key>CFBundleExecutable</key>
 	<string>YTGrab</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.orhan17.YTGrab</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ru</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>YTGrab</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.1.1</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
-	<key>NSRemovableVolumesUsageDescription</key>
-	<string>To save downloaded MP3s and videos to a USB drive.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>To save downloaded MP3s and videos to Downloads.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>To save downloaded MP3s and videos to a USB drive.</string>
 </dict>
 </plist>
