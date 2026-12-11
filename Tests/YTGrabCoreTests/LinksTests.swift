@@ -30,6 +30,10 @@ import Testing
 @Test func keepsPlaylistLinks() {
     let playlist = "https://www.youtube.com/playlist?list=PL1234567890"
     #expect(Links.extract(from: playlist) == [playlist])
+    #expect(Links.extract(from: "https://music.youtube.com/playlist?list=PL1234567890&si=share") == [playlist])
+    #expect(Links.isPlaylist(playlist))
+    // A video opened from a playlist is still one video.
+    #expect(!Links.isPlaylist(Links.canonical("https://www.youtube.com/watch?v=aaaaaaaaaaa&list=PL1234567890")))
 }
 
 @Test func ignoresOtherSites() {

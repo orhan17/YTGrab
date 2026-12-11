@@ -5,22 +5,43 @@ import YTGrabCore
 struct Job: Identifiable {
     enum State { case waiting, running, done, failed }
 
+    struct PlaylistResult { let downloaded, alreadyThere, failed: Int }
+
     let id = UUID()
     let url: String
-    // Taken when the link is queued, so changing the mode or folder later doesn't affect it.
+    // Taken when the link is queued, so changing the mode, folder or options later doesn't affect it.
     let mode: String
     let dest: String
+    var options: [String] = []
     var state = State.waiting
     var progress = 0.0
     var phase = ""
     var title: String?
     var file: String?
     var error: String?
+    /// The video was already on the drive and wasn't downloaded again.
+    var alreadyThere = false
+    var playlistTitle: String?
+    var files: [String] = []
+    var item = 0
+    var itemCount = 0
+    var playlistResult: PlaylistResult?
+
+    var isPlaylist: Bool { Links.isPlaylist(url) }
 
     var displayName: String {
+        if isPlaylist { return playlistTitle ?? shortURL }
         if let file { return (file as NSString).lastPathComponent }
-        if let title { return title }
-        return url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "www.", with: "")
+        return title ?? shortURL
+    }
+
+    /// What the magnifier shows: the file, or a playlist's folder.
+    var revealPath: String? {
+        isPlaylist ? files.first.map { ($0 as NSString).deletingLastPathComponent } : file
+    }
+
+    private var shortURL: String {
+        url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "www.", with: "")
     }
 }
 
@@ -63,6 +84,10 @@ final class Model: ObservableObject {
             pump()
         }
     }
+    @Published var tidyTitles: Bool { didSet { store?.set(tidyTitles, forKey: "tidyTitles") } }
+    @Published var sameLoudness: Bool { didSet { store?.set(sameLoudness, forKey: "sameLoudness") } }
+    @Published var skipExisting: Bool { didSet { store?.set(skipExisting, forKey: "skipExisting") } }
+    @Published var sortDrive: Bool { didSet { store?.set(sortDrive, forKey: "sortDrive") } }
     @Published private(set) var cleaning: CleanStage?
     @Published private(set) var recent: [String]
     @Published private(set) var jobs: [Job] = []
@@ -84,6 +109,10 @@ final class Model: ObservableObject {
         mode = store?.string(forKey: "mode") ?? "mp3"
         dest = store?.string(forKey: "dest") ?? NSHomeDirectory() + "/Downloads"
         parallel = store?.object(forKey: "parallel") as? Int ?? 3
+        tidyTitles = store?.object(forKey: "tidyTitles") as? Bool ?? true
+        sameLoudness = store?.object(forKey: "sameLoudness") as? Bool ?? true
+        skipExisting = store?.object(forKey: "skipExisting") as? Bool ?? true
+        sortDrive = store?.object(forKey: "sortDrive") as? Bool ?? true
         recent = store?.stringArray(forKey: "recent") ?? []
         refreshVolumes()
         checkTools()
@@ -112,7 +141,11 @@ final class Model: ObservableObject {
     // MARK: Queue
 
     func download() {
-        let new = links.map { Job(url: $0, mode: mode, dest: dest) }
+        var options: [String] = []
+        if !tidyTitles { options.append("--keep-titles") }
+        if !sameLoudness { options.append("--no-normalize") }
+        if !skipExisting { options.append("--no-skip") }
+        let new = links.map { Job(url: $0, mode: mode, dest: dest, options: options) }
         guard !new.isEmpty else { return }
         if !isRunning { jobs.removeAll() }
         jobs += new
@@ -158,6 +191,10 @@ final class Model: ObservableObject {
             job.progress = 0
             job.phase = ""
             job.error = nil
+            job.files = []
+            job.item = 0
+            job.itemCount = 0
+            job.playlistResult = nil
         }
     }
 
@@ -189,7 +226,7 @@ final class Model: ObservableObject {
         }
         let process = Process()
         process.executableURL = script
-        process.arguments = [job.mode, "-d", job.dest, job.url]
+        process.arguments = [job.mode, "-d", job.dest] + job.options + [job.url]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -239,12 +276,27 @@ final class Model: ObservableObject {
         update(id) { job in
             for line in lines {
                 switch OutputLine(line) {
-                case .file(let path): job.file = path
+                case .file(let path):
+                    job.file = path
+                    job.files.append(path)
+                case .alreadyThere(let path):
+                    job.file = path
+                    job.alreadyThere = true
+                case .playlist(let title): job.playlistTitle = title
+                case let .item(index, count):
+                    job.item = index
+                    job.itemCount = count
+                    job.progress = Double(index - 1) / Double(max(count, 1))
+                case let .playlistDone(downloaded, alreadyThere, failed):
+                    job.playlistResult = .init(downloaded: downloaded, alreadyThere: alreadyThere, failed: failed)
                 case .error(let message): job.error = message
                 case .started(let title):
                     job.title = title
                     job.phase = String(localized: "downloading")
-                case .progress(let value): job.progress = value
+                case .progress(let value):
+                    job.progress = job.itemCount > 0
+                        ? (Double(job.item - 1) + value) / Double(job.itemCount)
+                        : value
                 case .converting: job.phase = String(localized: "converting to mp3")
                 case .merging: job.phase = String(localized: "merging video and audio")
                 case .retryingWithSignIn:
@@ -321,10 +373,11 @@ final class Model: ObservableObject {
     func cleanDrive(eject: Bool) {
         guard case let .scanned(drive, root, _) = cleaning, !isRunning else { return }
         cleaning = .cleaning(drive: drive)
+        let sort = sortDrive
         Task.detached { [weak self] in
             let stage: CleanStage
             do {
-                let report = try DriveCleaner.clean(root)
+                let report = try DriveCleaner.clean(root, sort: sort)
                 var lines = [root] + report.lines
                 var ejected: CleanStage.Ejected?
                 if eject {
@@ -427,10 +480,12 @@ final class Model: ObservableObject {
         var failed = Job(url: "https://www.youtube.com/watch?v=ddddddddddd", mode: "mp3", dest: model.dest)
         failed.state = .failed
         failed.error = "Video unavailable"
-        var first = Job(url: "", mode: "mp3", dest: model.dest)
+        var first = Job(url: "https://www.youtube.com/playlist?list=PLdemo", mode: "mp3", dest: model.dest)
         first.state = .running
-        first.title = "Cooking stream, part 2"
-        first.progress = 0.62
+        first.playlistTitle = "Road trip"
+        first.item = 4
+        first.itemCount = 12
+        first.progress = 0.29
         first.phase = String(localized: "downloading")
         var second = Job(url: "", mode: "mp3", dest: model.dest)
         second.state = .running
@@ -459,9 +514,12 @@ final class Model: ObservableObject {
             leftovers = [DriveCleaner.Problem(path: path, reason: "Operation not permitted (errno 1)")]
             after.appleDouble = [path]
         }
+        var sorted = DriveSorter.Report()
+        sorted.folders = 3
+        sorted.moved = 336
         let report = DriveCleaner.Report(
             root: "/Volumes/NO NAME", before: scan, after: after, removed: 21 - leftovers.count, failures: leftovers,
-            freedBytes: 688_128, leftovers: leftovers)
+            freedBytes: 688_128, leftovers: leftovers, sorted: state == "leftovers" ? nil : sorted)
         return .finished(drive: "NO NAME", report: report, ejected: state == "leftovers" ? nil : .done)
     }
 }

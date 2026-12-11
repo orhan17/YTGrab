@@ -16,6 +16,16 @@ import Testing
     #expect(OutputLine("[youtube] abc: Downloading webpage") == .other)
 }
 
+@Test func parsesPlaylistsAndSkippedVideos() {
+    #expect(OutputLine("Already on the drive: /Volumes/USB/ofis/Song.mp3") == .alreadyThere("/Volumes/USB/ofis/Song.mp3"))
+    #expect(OutputLine("[download] Downloading playlist: Road trip") == .playlist(title: "Road trip"))
+    #expect(OutputLine("[download] Downloading item 3 of 12") == .item(3, of: 12))
+    #expect(OutputLine("[download] Downloading video 3 of 12") == .item(3, of: 12))
+    #expect(OutputLine("Playlist: 9 downloaded, 2 already on the drive, 1 failed")
+        == .playlistDone(downloaded: 9, alreadyThere: 2, failed: 1))
+    #expect(OutputLine("[download] 01 - Song has already been recorded in the archive") == .other)
+}
+
 @Test func splitsOnCarriageReturnsAndNewlines() {
     let splitter = LineSplitter()
     #expect(splitter.feed(Array("[download]  10%\r[download]  20%\rhalf".utf8)) == ["[download]  10%", "[download]  20%"])

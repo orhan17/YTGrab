@@ -9,18 +9,26 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/us
 
 usage() {
   cat >&2 <<'EOF'
-usage: ytgrab mp3|video [-d FOLDER] [-f FILE] LINK...
-       ytgrab clean [--scan] [--eject] [DRIVE]
+usage: ytgrab mp3|video [-d FOLDER] [-f FILE] [--keep-titles] [--no-normalize] [--no-skip] LINK...
+       ytgrab clean [--scan] [--sort] [--eject] [DRIVE]
 
-  mp3        audio only: best quality mp3 with the video thumbnail as cover art
-  video      mp4 in H.264: plays on TVs, car stereos and in QuickTime
-  -d FOLDER  where to save (default ~/Downloads); a folder on a USB drive works too
-  -f FILE    read links from a text file
-  clean      remove the files macOS leaves on a USB drive (._*, .DS_Store, .fseventsd), check
-             that no track was lost and show the space freed; --scan only counts them,
-             --eject also ejects the drive. Without DRIVE it finds the plugged-in USB drive.
+  mp3             audio only: best quality mp3 with the video thumbnail as cover art
+  video           mp4 in H.264: plays on TVs, car stereos and in QuickTime
+  -d FOLDER       where to save (default ~/Downloads); a folder on a USB drive works too
+  -f FILE         read links from a text file
+  --keep-titles   keep YouTube titles as they are; by default "(Official Video)", "[HD]" and
+                  the like are cut, and "Artist - Song" fills the artist and title tags
+  --no-normalize  keep each track's own loudness; by default MP3s get the same loudness
+  --no-skip       download even what is already on the drive; by default a video that is
+                  anywhere on the target USB drive, in the same format, is skipped
+  clean           remove the files macOS leaves on a USB drive (._*, .DS_Store, .fseventsd), check
+                  that no track was lost and show the space freed; --scan only counts them,
+                  --sort also puts every folder in A-Z order for car stereos, --eject ejects
+                  the drive. Without DRIVE it finds the plugged-in USB drive.
 
 Links can be arguments, space separated or one per line, mixed with any other text.
+A playlist link (youtube.com/playlist?list=...) downloads the whole playlist into its own
+folder, numbered in playlist order: "01 - Song.mp3".
 Log: ~/Library/Logs/ytgrab.log
 EOF
   exit 2
@@ -48,14 +56,17 @@ fi
 
 # --- ytgrab mp3|video ... -------------------------------------------------------------------
 
-mode=""; dest="$HOME/Downloads"; text=""
+mode=""; dest="$HOME/Downloads"; text=""; tidy=1; normalize=1; skip=1
 while (( $# )); do
   case "$1" in
-    -d)        dest="$2"; shift ;;
-    -f)        text+=$'\n'"$(cat "$2")" || exit 1; shift ;;
-    -h|--help) usage ;;
-    mp3|video) mode="$1" ;;
-    *)         text+=$'\n'"$1" ;;
+    -d)             dest="$2"; shift ;;
+    -f)             text+=$'\n'"$(cat "$2")" || exit 1; shift ;;
+    -h|--help)      usage ;;
+    --keep-titles)  tidy=0 ;;
+    --no-normalize) normalize=0 ;;
+    --no-skip)      skip=0 ;;
+    mp3|video)      mode="$1" ;;
+    *)              text+=$'\n'"$1" ;;
   esac
   shift
 done
@@ -79,7 +90,8 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 
 # youtu.be/ID, shorts/ID and watch?v=ID&list=... all become watch?v=ID, so a video written
-# two different ways is downloaded once. Keep in sync with Links.swift.
+# two different ways is downloaded once; playlist links become playlist?list=ID.
+# Keep in sync with Links.swift.
 text="${text//http/$'\n'http}"
 urls=()
 while IFS= read -r u; do urls+=("$u"); done < <(
@@ -89,6 +101,7 @@ while IFS= read -r u; do urls+=("$u"); done < <(
         -e 's#^https?://([a-z]+\.)?youtu\.be/([A-Za-z0-9_-]{11}).*#https://www.youtube.com/watch?v=\2#' \
         -e 's#^https?://([a-z]+\.)?youtube\.com/(shorts|live|embed)/([A-Za-z0-9_-]{11}).*#https://www.youtube.com/watch?v=\3#' \
         -e 's#^https?://([a-z]+\.)?youtube\.com/watch\?(.*&)?v=([A-Za-z0-9_-]{11}).*#https://www.youtube.com/watch?v=\3#' \
+        -e 's#^https?://([a-z]+\.)?youtube\.com/playlist\?(.*&)?list=([A-Za-z0-9_-]+).*#https://www.youtube.com/playlist?list=\3#' \
     | awk '!seen[$0]++'
 )
 n=${#urls[@]}
@@ -96,24 +109,71 @@ n=${#urls[@]}
 [[ -d "$dest" && -w "$dest" ]] || fail "can't write to $dest - is the drive plugged in?"
 
 case "$mode" in
-  mp3)   fmt=(-x --audio-format mp3 --audio-quality 0 --embed-thumbnail) ;;
-  # H.264 tops out at 1080p, but VP9 and AV1 don't play on many TVs and car stereos.
-  video) fmt=(-S "vcodec:h264,res,acodec:aac" --merge-output-format mp4) ;;
+  mp3)
+    kind=audio
+    fmt=(-x --audio-format mp3 --audio-quality 0 --embed-thumbnail)
+    # The same loudness for every track (-14 LUFS, like streaming services), so the volume knob
+    # in the car stays put. loudnorm works at 192 kHz inside and would output that without -ar.
+    (( normalize )) && fmt+=(--postprocessor-args "ExtractAudio:-af loudnorm=I=-14:TP=-1.5:LRA=11 -ar 44100")
+    ;;
+  video)
+    kind=video
+    # H.264 tops out at 1080p, but VP9 and AV1 don't play on many TVs and car stereos.
+    fmt=(-S "vcodec:h264,res,acodec:aac" --merge-output-format mp4)
+    ;;
 esac
+
+if (( tidy )); then
+  # "Song (Official Music Video) [HD]" and "Song | Official Video" -> "Song". Brackets without
+  # these words, like "(Live 1982)" or "(OST Taxi 2)", stay. Then "Artist - Song" fills the artist
+  # and title tags car stereos show; the file name keeps both. Python regexes, run by yt-dlp in
+  # this order.
+  junk='(official|lyrics?|clip\w*|video|videoclip|audio|visuali[sz]er|hd|hq|4k|1080p|mv|m/v|клип\w*|официальн\w*|видео|премьера)'
+  fmt+=(
+    --replace-in-metadata title "(?i)\\s*[(\\[][^)\\]]*\\b$junk\\b[^)\\]]*[)\\]]" ''
+    --replace-in-metadata title "(?i)\\s+\\|[^|]*\\b$junk\\b[^|]*\$" ''
+    --replace-in-metadata title '(\s+#[\w-]+)+$' ''
+    --replace-in-metadata title '\s{2,}' ' '
+    --replace-in-metadata title '^[\s|:–—-]+|[\s|:–—-]+$' ''
+    --parse-metadata 'title:(?P<artist>.+?)\s+[-–—]\s+(?P<track>.+)'
+  )
+fi
+
+# What is already on the target USB drive, found by the link YTGrab writes into every file's
+# tags, so moved or renamed files count too and deleted ones don't.
+archive=()
+: > "$tmp/index"
+if (( skip )) && [[ "$dest" == /Volumes/* && -n "$app_bin" ]]; then
+  drive="/Volumes/$(cut -d/ -f1 <<< "${dest#/Volumes/}")"
+  "$app_bin" index "$drive" > "$tmp/index" 2>> "$log" || : > "$tmp/index"
+  awk -F'\t' -v k="$kind" '$2 == k { print "youtube " $1 }' "$tmp/index" > "$tmp/archive"
+  archive=(--download-archive "$tmp/archive")
+fi
 
 pathfile="$tmp/path"
 runlog="$tmp/run.log"
 grab() {
-  local url="$1"; shift
-  : > "$pathfile"
+  local url="$1" template="$2"; shift 2
   # temp: parts are downloaded on the Mac and only the finished file goes to the target folder,
   # so a USB drive never keeps half-written .part files.
   # --windows-filenames drops : ? * | and other characters that FAT and exFAT drives reject.
-  yt-dlp --no-playlist --windows-filenames --embed-metadata \
-    -P "$dest" -P "temp:$tmp" -o "%(title)s.%(ext)s" \
+  yt-dlp --windows-filenames --embed-metadata \
+    -P "$dest" -P "temp:$tmp" -o "$template" \
     --print-to-file after_move:filepath "$pathfile" \
-    "${fmt[@]}" "$@" "$url" 2>&1 | tee -a "$log" "$runlog"
+    ${archive[@]+"${archive[@]}"} "${fmt[@]}" "$@" "$url" 2>&1 | tee -a "$log" "$runlog"
   return "${PIPESTATUS[0]}"
+}
+
+# Private videos and "confirm you're not a bot" need the user's own YouTube session.
+# macOS asks once for access to "Chrome Safe Storage" in the keychain.
+grab_with_sign_in() {
+  grab "$@"; local rc=$?
+  if (( rc != 0 )) && grep -qiE 'private video|sign in' "$runlog"; then
+    echo "--- sign-in needed, retrying with Chrome cookies" | tee -a "$log"
+    : > "$runlog"
+    grab "$@" --cookies-from-browser chrome; rc=$?
+  fi
+  return "$rc"
 }
 
 ok=0; failed=""
@@ -124,18 +184,42 @@ for url in "${urls[@]}"; do
   i=$((i + 1))
   echo "--- [$i/$n] $url"
   : > "$runlog"
+  : > "$pathfile"
 
-  grab "$url"; rc=$?
-  # Private videos and "confirm you're not a bot" need the user's own YouTube session.
-  # macOS asks once for access to "Chrome Safe Storage" in the keychain.
-  if (( rc != 0 )) && grep -qiE 'private video|sign in' "$runlog"; then
-    echo "--- sign-in needed, retrying with Chrome cookies" | tee -a "$log"
-    grab "$url" --cookies-from-browser chrome; rc=$?
+  if [[ "$url" == *"/playlist?list="* ]]; then
+    # 01 - ..., or 001 - ... from 100 videos on, so the files sort in playlist order.
+    count=$(yt-dlp --flat-playlist -I 1 --print playlist_count "$url" 2>/dev/null | head -n 1)
+    width=${#count}
+    (( width < 2 )) && width=2
+    # The playlist becomes the album and its order the track numbers: many car stereos sort and
+    # group by these tags.
+    grab_with_sign_in "$url" "%(playlist_title)s/%(playlist_index)0${width}d - %(title)s.%(ext)s" --yes-playlist \
+      --parse-metadata "playlist_title:%(album)s" --parse-metadata "playlist_index:%(track_number)s"
+    while IFS= read -r f; do echo "File: $f"; done < "$pathfile"
+    got=$(grep -c . "$pathfile")
+    there=$(grep -c 'has already been recorded in the archive' "$runlog")
+    bad=$(grep -c '^ERROR:' "$runlog")
+    echo "Playlist: $got downloaded, $there already on the drive, $bad failed"
+    rc=0
+    if (( bad > 0 )); then
+      echo "ERROR: $bad of the playlist's videos failed"
+      rc=1
+    fi
+  else
+    id="${url##*v=}"
+    hit=$(awk -F'\t' -v id="$id" -v k="$kind" '$1 == id && $2 == k { print $3; exit }' "$tmp/index")
+    if [[ -n "$hit" ]]; then
+      echo "Already on the drive: $hit"
+      ok=$((ok + 1))
+      continue
+    fi
+    grab_with_sign_in "$url" "%(title)s.%(ext)s" --no-playlist; rc=$?
+    (( rc == 0 )) && [[ -s "$pathfile" ]] && echo "File: $(tail -n 1 "$pathfile")"
   fi
 
+  cat "$pathfile" >> "$tmp/saved"
   if (( rc == 0 )); then
     ok=$((ok + 1))
-    [[ -s "$pathfile" ]] && echo "File: $(tail -n 1 "$pathfile")"
   else
     failed+=$'\n'"  $url"
   fi
@@ -143,8 +227,12 @@ done
 
 # macOS writes ._name files next to new files on FAT and exFAT drives. Not with find and rm:
 # on exFAT, rm can't delete names with accents the way find lists them (see DriveCleaner.swift).
-if [[ "$dest" == /Volumes/* && -n "$app_bin" ]]; then
-  "$app_bin" tidy "$dest" 2>&1 | tee -a "$log"
+# A playlist lands in a folder of its own, so every folder something was saved to is tidied,
+# and the target folder too: the playlist folder itself gets a ._ twin there.
+if [[ "$dest" == /Volumes/* && -n "$app_bin" && -s "$tmp/saved" ]]; then
+  while IFS= read -r folder; do
+    "$app_bin" tidy "$folder" 2>&1 | tee -a "$log"
+  done < <({ echo "$dest"; while IFS= read -r f; do dirname "$f"; done < "$tmp/saved"; } | awk '!seen[$0]++')
 fi
 
 echo

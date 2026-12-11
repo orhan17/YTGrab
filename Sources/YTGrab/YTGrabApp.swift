@@ -5,7 +5,7 @@ import SwiftUI
 enum Main {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
-        if let command = args.first, ["clean", "tidy"].contains(command) {
+        if let command = args.first, ["clean", "tidy", "index"].contains(command) {
             exit(CleanCommand.run(args))
         }
         YTGrabApp.main()

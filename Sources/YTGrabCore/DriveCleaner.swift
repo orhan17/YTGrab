@@ -50,10 +50,12 @@ public enum DriveCleaner {
         public let freedBytes: Int64
         /// `._` files the second walk still found, with the error deleting each one gave.
         public let leftovers: [Problem]
+        /// Set when the folders were also put in A-Z order.
+        public let sorted: DriveSorter.Report?
 
         public init(
             root: String, before: Scan, after: Scan, removed: Int, failures: [Problem], freedBytes: Int64,
-            leftovers: [Problem]
+            leftovers: [Problem], sorted: DriveSorter.Report? = nil
         ) {
             self.root = root
             self.before = before
@@ -62,10 +64,13 @@ public enum DriveCleaner {
             self.failures = failures
             self.freedBytes = freedBytes
             self.leftovers = leftovers
+            self.sorted = sorted
         }
 
         public var tracksKept: Bool { before.tracks == after.tracks }
-        public var succeeded: Bool { tracksKept && failures.isEmpty && leftovers.isEmpty }
+        public var succeeded: Bool {
+            tracksKept && failures.isEmpty && leftovers.isEmpty && (sorted?.failures.isEmpty ?? true)
+        }
         /// Failures other than the leftover `._` files: .DS_Store and .fseventsd.
         public var otherFailures: [Problem] { failures.filter { failure in !leftovers.contains { $0.path == failure.path } } }
     }
@@ -98,7 +103,8 @@ public enum DriveCleaner {
         return scan
     }
 
-    public static func clean(_ root: String) throws -> Report {
+    /// `sort` also puts every folder in A-Z order on the drive (see DriveSorter).
+    public static func clean(_ root: String, sort: Bool = false) throws -> Report {
         let before = try scan(root)
         let fd = try openFolder(root)
         defer { close(fd) }
@@ -107,17 +113,26 @@ public enum DriveCleaner {
         var removed = 0
         var failures: [Problem] = []
         var problems: [Problem] = []
-        walk(fd, path: root, top: true, problems: &problems) { folder, path, name in
-            guard isAppleDouble(name) || isDSStore(name) else { return }
-            if let reason = remove(folder, name) {
-                failures.append(Problem(path: path, reason: reason))
-            } else {
-                removed += 1
+        func removeJunk(counting: Bool) {
+            walk(fd, path: root, top: true, problems: &problems) { folder, path, name in
+                guard isAppleDouble(name) || isDSStore(name) else { return }
+                if let reason = remove(folder, name) {
+                    failures.append(Problem(path: path, reason: reason))
+                } else if counting {
+                    removed += 1
+                }
             }
         }
+        removeJunk(counting: true)
         if isFolder(fd, fseventsd) {
             let folderFailures = removeFolder(fd, fseventsd, path: root + "/.fseventsd")
             if folderFailures.isEmpty { removed += 1 } else { failures += folderFailures }
+        }
+        var sorted: DriveSorter.Report?
+        if sort {
+            sorted = DriveSorter.sort(fd, path: root)
+            // Moving files can bring back ._ files of ones that still had extended attributes.
+            removeJunk(counting: false)
         }
         sync()
 
@@ -128,7 +143,7 @@ public enum DriveCleaner {
         }
         return Report(
             root: root, before: before, after: after, removed: removed, failures: failures,
-            freedBytes: max(0, freeBytes(fd) - freeBefore), leftovers: leftovers)
+            freedBytes: max(0, freeBytes(fd) - freeBefore), leftovers: leftovers, sorted: sorted)
     }
 
     /// Removes the `._` files directly in one folder, for a folder that just got new downloads.
@@ -168,24 +183,31 @@ public enum DriveCleaner {
 
     /// Deletes by the name readdir returned. Returns why it failed, or nil.
     static func remove(_ folder: Int32, _ name: [CChar], flags: Int32 = 0) -> String? {
-        if unlinkat(folder, name, flags) == 0 {
+        guard let code = retrying(folder, name, { unlinkat(folder, $0, flags) == 0 }) else {
             return exists(folder, name) ? "deleted, but it is still there" : nil
         }
-        let code = errno
-        guard code == ENOENT else { return describe(code) }
         // Gone already: a download in the same folder removed it first.
-        guard exists(folder, name) else { return nil }
-        // The FSKit exFAT driver of macOS 27 lists names decomposed (NFD) and finds files by them,
-        // yet unlink with that very name fails with ENOENT; the precomposed name works. It is tried
-        // only when it leads to the same file.
+        if code == ENOENT && !exists(folder, name) { return nil }
+        return describe(code)
+    }
+
+    /// Runs `operation` with the name readdir returned. The FSKit exFAT driver of macOS 27 lists
+    /// names decomposed (NFD) and finds files by them, yet unlink and rename with that very name
+    /// fail with ENOENT; the precomposed name works. So when a file that is there gets ENOENT, the
+    /// other form of its name is tried, but only when it leads to the same file.
+    /// Returns errno, or nil on success.
+    static func retrying(_ folder: Int32, _ name: [CChar], _ operation: ([CChar]) -> Bool) -> Int32? {
+        if operation(name) { return nil }
+        let code = errno
+        guard code == ENOENT, exists(folder, name) else { return code }
         let original = text(name)
         for variant in [original.precomposedStringWithCanonicalMapping, original.decomposedStringWithCanonicalMapping] {
             let other = Array(variant.utf8CString)
             // Compared as bytes: Swift's String == treats NFC and NFD as equal.
             guard other != name, sameFile(folder, name, other) else { continue }
-            if unlinkat(folder, other, flags) == 0, !exists(folder, name) { return nil }
+            if operation(other) { return nil }
         }
-        return describe(code)
+        return code
     }
 
     /// Empties a folder and deletes it; returns what couldn't be deleted.
@@ -230,6 +252,9 @@ public enum DriveCleaner {
             throw Failure(description: describe(code))
         }
         defer { closedir(dir) }
+        // The copy shares its read position with the original: after one listing it sits at the
+        // end, and the next listing of the same folder would come back empty.
+        rewinddir(dir)
         var result: [Entry] = []
         while true {
             errno = 0
@@ -253,7 +278,7 @@ public enum DriveCleaner {
     /// Calls `visit` with every file under `folder`: its open folder, its path for reports and its
     /// name as readdir returned it. Skipped folders and the top `.fseventsd` are not entered.
     /// A folder is listed in full before anything in it is visited, so visit may delete.
-    private static func walk(
+    static func walk(
         _ folder: Int32, path: String, top: Bool, problems: inout [Problem],
         visit: (Int32, String, [CChar]) -> Void
     ) {
@@ -281,23 +306,23 @@ public enum DriveCleaner {
 
     // MARK: Helpers
 
-    private static func openFolder(_ path: String) throws -> Int32 {
+    static func openFolder(_ path: String) throws -> Int32 {
         let fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw Failure(description: "\(path): \(describe(errno))") }
         return fd
     }
 
-    private static func exists(_ folder: Int32, _ name: [CChar]) -> Bool {
+    static func exists(_ folder: Int32, _ name: [CChar]) -> Bool {
         var info = stat()
         return fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0
     }
 
-    private static func isFolder(_ folder: Int32, _ name: [CChar]) -> Bool {
+    static func isFolder(_ folder: Int32, _ name: [CChar]) -> Bool {
         var info = stat()
         return fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && info.st_mode & S_IFMT == S_IFDIR
     }
 
-    private static func sameFile(_ folder: Int32, _ a: [CChar], _ b: [CChar]) -> Bool {
+    static func sameFile(_ folder: Int32, _ a: [CChar], _ b: [CChar]) -> Bool {
         var first = stat(), second = stat()
         return fstatat(folder, a, &first, AT_SYMLINK_NOFOLLOW) == 0
             && fstatat(folder, b, &second, AT_SYMLINK_NOFOLLOW) == 0
@@ -359,6 +384,13 @@ extension DriveCleaner.Report {
         } else {
             lines.append("._ files still there: \(leftovers.count)")
             lines += leftovers.map { "  \($0.path): \($0.reason)" }
+        }
+        if let sorted {
+            lines.append("sorted A-Z: \(sorted.folders) folders rewritten, \(sorted.moved) entries moved")
+            if !sorted.failures.isEmpty {
+                lines.append("not sorted: \(sorted.failures.count)")
+                lines += sorted.failures.map { "  \($0.path): \($0.reason)" }
+            }
         }
         if !otherFailures.isEmpty {
             lines.append("not deleted: \(otherFailures.count)")

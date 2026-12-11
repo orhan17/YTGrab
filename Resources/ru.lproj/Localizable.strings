@@ -30,9 +30,7 @@
 "Couldn't read:" = "Не удалось прочитать:";
 "Clean" = "Очистить";
 "Clean and Eject" = "Очистить и извлечь";
-"Eject" = "Извлечь";
 "Cancel" = "Отмена";
-"Close" = "Закрыть";
 "Removed %lld of %lld, freed %@." = "Удалено %1$lld из %2$lld, освобождено %3$@.";
 "Tracks: %lld before, %lld after - none lost." = "Треков: было %1$lld, стало %2$lld - ничего не пропало.";
 "Tracks: %lld before, %lld after - check the drive!" = "Треков: было %1$lld, стало %2$lld - проверь флешку!";
@@ -42,6 +40,19 @@
 "and %lld more - see the log" = "и ещё %lld - подробности в логе";
 "Ejected - you can unplug it." = "Извлечена - можно вынимать.";
 "Couldn't eject: %@" = "Не удалось извлечь: %@";
+"failed, see the log" = "ошибка, подробности в логе";
+"Download options" = "Настройки загрузки";
+"Tidy titles and tags" = "Чистые названия и теги";
+"Same loudness (MP3)" = "Одинаковая громкость (MP3)";
+"Skip what's already on the drive" = "Пропускать то, что уже есть на флешке";
+"already on the drive" = "уже есть на флешке";
+"%lld downloaded" = "скачано: %lld";
+"%lld downloaded, %lld already on the drive" = "скачано: %1$lld, уже были на флешке: %2$lld";
+"%lld of %lld failed" = "не скачалось %1$lld из %2$lld";
+"Sort folders A-Z (car stereos play in write order)" = "Упорядочить папки по алфавиту (магнитолы играют в порядке записи)";
+"Sorted A-Z: %lld folders." = "Упорядочено по алфавиту папок: %lld.";
+"Folders were already in A-Z order." = "Папки уже были по алфавиту.";
+"Not sorted:" = "Не удалось упорядочить:";
 
 /* Missing tools */
 "Not found: %@" = "Не найдено: %@";

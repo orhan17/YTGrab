@@ -48,10 +48,13 @@ You can also open `Package.swift` in Xcode.
 - `Resources/*.lproj` - translations.
 
 The script and the app talk through a few output lines (`File: …`, `ERROR: …`,
-`--- sign-in needed…`) and yt-dlp's own `[download]`, `[ExtractAudio]` and `[Merger]` lines.
+`--- sign-in needed…`, `Already on the drive: …`, `Playlist: N downloaded, N already on the drive,
+N failed`) and yt-dlp's own `[download]` (including `Downloading playlist:` and `Downloading item N
+of N`), `[ExtractAudio]` and `[Merger]` lines.
 If you change one side, update `Output.swift` and its tests.
 
 The link rules exist twice, as sed in `Resources/ytgrab` and in `Links.swift`. Keep them in sync.
+The title rules are Python regexes that yt-dlp runs; try a change on real titles before sending it.
 
 ## Making a change
 

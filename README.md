@@ -4,10 +4,11 @@
 
 **Download your own YouTube videos as MP3 or MP4 from the menu bar - one link or a whole batch, straight to a USB drive.**
 
-YTGrab is a tiny, free menu bar app for macOS. Paste links to your videos, pick MP3 or video and a
-folder - a USB stick works too - and it downloads several at once, with progress for every link.
-When you are done, it cleans the junk files macOS leaves on USB drives, so a car stereo shows only
-your tracks. Under the hood it is a friendly front end for [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+YTGrab is a tiny, free menu bar app for macOS. Paste links to your videos or a whole playlist, pick
+MP3 or video and a folder - a USB stick works too - and it downloads several at once, with progress
+for every link. Songs get clean names and tags and the same loudness, and what is already on the
+stick is skipped. When you are done, it cleans the junk files macOS leaves on USB drives and puts the
+folders in A-Z order, so a car stereo shows only your tracks, in order. Under the hood it is a friendly front end for [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 and [ffmpeg](https://ffmpeg.org).
 
 <p align="center"><img src="docs/panel.png" width="400" alt="YTGrab panel with a batch of downloads"></p>
@@ -61,8 +62,18 @@ If macOS says the app "is damaged and can't be opened", run
 
 1. Click the **⬇︎ icon** in the menu bar. On a MacBook with a notch, new icons may hide behind the
    notch or under the **»** overflow button: hold **⌘** and drag the icon closer to the clock.
-2. **Paste links** into the box - one, or a whole batch, one per line.
+2. **Paste links** into the box - one, or a whole batch, one per line. A playlist link
+   (`youtube.com/playlist?list=…`) downloads the whole playlist into a folder of its own, numbered
+   in playlist order: `01 - Song.mp3`, `02 - …`.
 3. Choose **MP3 (audio only)** or **Video (mp4)**, and how many links download **At once**.
+   The **sliders button** next to it holds three options, all on by default:
+   - **Tidy titles and tags**: `(Official Music Video)`, `[HD]`, `(Lyrics)`, `(Clip officiel)` and
+     trailing `#hashtags` are cut from the name, and `Artist - Song` fills the artist and title tags
+     a car stereo shows. Brackets without such words, like `(Live 1982)`, stay.
+   - **Same loudness (MP3)**: every track is brought to -14 LUFS, like streaming services do, so
+     the volume knob stays put from one song to the next.
+   - **Skip what's already on the drive**: a video that is anywhere on the target USB drive, in the
+     same format, is not downloaded again; the row says "already on the drive".
 4. Click **Save To** and pick a USB drive, a recent folder or **Choose Folder…**.
 5. Click **Download** (or press ⌘Return). Each link shows its progress; the magnifier on a finished
    one shows the file in Finder. You can paste more links while it works - they join the queue.
@@ -70,7 +81,8 @@ If macOS says the app "is damaged and can't be opened", run
    **Stop** cancels all of them. **↻** on a failed link downloads it again, and once the queue is
    done, **Retry** re-queues every failed link at once.
 6. Saving to a USB drive? When the downloads are finished, open **Save To** → **Clean "DRIVE"…**
-   and click **Clean and Eject**.
+   and click **Clean and Eject**. A playlist that failed halfway? **↻** downloads only the videos
+   that are not on the drive yet.
 
 The first time you save to a USB drive, macOS asks whether YTGrab may access removable volumes:
 click **Allow**.
@@ -94,11 +106,22 @@ shows how much space was freed. **Clean and Eject** ejects the drive as well, so
 to write new junk before you unplug it. Only USB drives and external disks are offered: never the
 Mac's own disk, Recovery or a mounted disk image.
 
+**Sort folders A-Z** (on by default) also fixes the order. Many car stereos play files in the order
+they were written to the stick, not by name, so a song downloaded later plays last. YTGrab moves
+every folder's entries into a temporary folder and back in A-Z order (Finder's order: `2` before
+`10`), which rewrites them in that order. A move on the same drive only rewrites the folder entry,
+the music itself is not copied, and folders that are already in order are left alone.
+
 ## Features
 
 - **Batches.** Paste any text with links: one per line, space separated, even glued together.
   The same video written two ways (`youtu.be/…`, `watch?v=…&list=…`, `shorts/…`) is downloaded once.
-- **MP3** in the best quality (VBR ~245 kbps) with title, artist and the video thumbnail as cover art.
+- **MP3** in the best quality (VBR ~245 kbps) with title, artist and the video thumbnail as cover art,
+  the same loudness for every track, and names without `(Official Video)` and the like.
+- **Playlists** into a folder of their own, numbered `01 -`, `02 -` (or `001 -` from 100 videos), with
+  the playlist as the album and its order as track numbers.
+- **Skips what is already on the drive**, found by the video link YTGrab writes into every file's tags,
+  so renamed and moved files count too.
 - **Video** as MP4 in H.264 and AAC, so it plays on TVs, car stereos and in QuickTime.
 - **USB friendly.** Characters FAT and exFAT reject are removed from file names, the `._name` files
   macOS leaves on such drives are deleted, and parts are downloaded on the Mac first, so an
@@ -108,7 +131,8 @@ Mac's own disk, Recovery or a mounted disk image.
 - **Parallel downloads**, 1 to 10 at once (3 by default), with a queue for the rest.
 - **Pause and resume** the whole batch, cancel a single link or stop everything.
 - **Retry** a failed link with one click, or all failed links at once.
-- **USB drive cleaning** with a track count check, and eject in the same click.
+- **USB drive cleaning** with a track count check, **A-Z sorting** for car stereos, and eject in the
+  same click.
 - Remembers the folder and the mode, lists plugged-in drives and recent folders, and warns
   when the chosen USB drive is not plugged in.
 - English and Russian interface, following the system language.
@@ -138,8 +162,10 @@ ln -s /Applications/YTGrab.app/Contents/Resources/ytgrab /usr/local/bin/ytgrab  
 
 ytgrab mp3 -d "/Volumes/USB/Music" LINK1 LINK2 ...
 ytgrab video -f links.txt          # links from a text file, saved to ~/Downloads
+ytgrab mp3 -d /Volumes/USB "https://www.youtube.com/playlist?list=…"   # a whole playlist
+ytgrab mp3 --keep-titles --no-normalize --no-skip -d ~/Music LINK      # options off
 ytgrab clean --scan                # count tracks and junk on the plugged-in USB drive
-ytgrab clean --eject /Volumes/USB  # remove macOS junk from that drive, then eject it
+ytgrab clean --sort --eject /Volumes/USB  # remove macOS junk, sort folders A-Z, eject
 ```
 
 From the command line the links of one call download one after another; the app runs several calls at once.
@@ -174,8 +200,10 @@ swift scripts/make-icon.swift # redraw Resources/AppIcon.icns and docs/icon.png
 | `Sources/YTGrabCore/Links.swift` | Finds YouTube links in any text and reduces each video to one canonical link |
 | `Sources/YTGrabCore/Output.swift` | Turns the script's output into progress, titles, file names and errors; splits the byte stream into lines |
 | `Sources/YTGrabCore/DriveCleaner.swift` | Counts tracks and junk on a drive, deletes the junk, checks the result |
+| `Sources/YTGrabCore/DriveSorter.swift` | Rewrites every folder's entries in A-Z order |
+| `Sources/YTGrabCore/DriveIndex.swift` | Reads the video link from MP3 (ID3) and MP4 tags to find what is already on a drive |
 | `Sources/YTGrab/Drives.swift` | Tells USB drives from the Mac's own disks and disk images, ejects them |
-| `Sources/YTGrab/CleanCommand.swift` | `ytgrab clean` and the tidy-up after downloads, run by the app's binary |
+| `Sources/YTGrab/CleanCommand.swift` | `ytgrab clean`, the drive index and the tidy-up after downloads, run by the app's binary |
 | `Sources/YTGrab/Model.swift` | The queue: runs one script per link, several at once, pauses and stops process trees, scans and cleans drives, keeps settings |
 | `Sources/YTGrab/PanelView.swift` | The SwiftUI panel that opens from the menu bar |
 | `Sources/YTGrab/YTGrabApp.swift` | The `MenuBarExtra` app, its icon with a `2/5` counter, and the demo window for screenshots |
@@ -205,6 +233,14 @@ Design decisions and pitfalls:
   first version left exactly the `._` files of songs like "Millénaire" or "Sinéad O'Connor".
 - **Disk images are told apart by their model.** DiskArbitration gives a mounted .dmg no "internal"
   flag at all; its model is "Disk Image".
+- **Read one tag, not the first link.** yt-dlp also embeds the video's description, which often
+  links to other videos. The index reads only the `purl`/`comment` field (ID3 TXXX or COMM, MP4
+  `©cmt`) and walks the ID3 frames one by one, so the cover picture is never loaded.
+- **`loudnorm` needs `-ar`.** ffmpeg's loudness filter works at 192 kHz inside and outputs that unless
+  the sample rate is set; YTGrab asks for 44.1 kHz.
+- **A copied folder descriptor shares its read position.** `fdopendir(dup(fd))` reads on from where
+  the previous listing of the same folder stopped, so the second listing comes back empty without
+  `rewinddir`.
 - **H.264, not the best codec.** YouTube's best streams are VP9 or AV1, which many TVs and car
   stereos can't play. H.264 tops out at 1080p but plays everywhere.
 - **An English `.lproj` is required.** With `ru.lproj` as the only localization, macOS would show
@@ -218,6 +254,10 @@ Design decisions and pitfalls:
 - many parallel downloads from one address can make YouTube ask "confirm you're not a bot";
   YTGrab then retries with your Chrome sign-in, or lower **At once**
 - video is limited to 1080p (H.264)
+- the same loudness is for MP3 only, and it is a single pass: long talks with quiet and loud parts
+  may end up a little under -14 LUFS
+- only `playlist?list=…` links download a playlist; a video opened from a playlist
+  (`watch?v=…&list=…`) downloads just that video
 - files over 4 GB don't fit on a FAT32 drive; use exFAT for long videos
 - private videos need Google Chrome with you signed in to YouTube
 - the app is ad-hoc signed and not notarized by Apple, so a copy downloaded in a browser needs

@@ -1,24 +1,27 @@
 import Foundation
 import YTGrabCore
 
-/// `YTGrab clean [--scan] [--eject] [DRIVE]` and `YTGrab tidy FOLDER`. The ytgrab script runs
-/// these, so Terminal and the app clean drives with the same code.
+/// `YTGrab clean [--scan] [--sort] [--eject] [DRIVE]`, `YTGrab tidy FOLDER` and
+/// `YTGrab index DRIVE`. The ytgrab script runs these, so Terminal and the app share the code.
 enum CleanCommand {
     static func run(_ args: [String]) -> Int32 {
         switch args.first {
         case "clean": return clean(Array(args.dropFirst()))
         case "tidy": return tidy(Array(args.dropFirst()))
+        case "index": return index(Array(args.dropFirst()))
         default: return usage()
         }
     }
 
     private static func clean(_ args: [String]) -> Int32 {
         var scanOnly = false
+        var sort = false
         var eject = false
         var target: String?
         for arg in args {
             switch arg {
             case "--scan": scanOnly = true
+            case "--sort": sort = true
             case "--eject": eject = true
             default:
                 guard !arg.hasPrefix("-"), target == nil else { return usage() }
@@ -49,7 +52,7 @@ enum CleanCommand {
                 for problem in scan.problems { print("couldn't read \(problem.path): \(problem.reason)") }
                 return 0
             }
-            let report = try DriveCleaner.clean(root)
+            let report = try DriveCleaner.clean(root, sort: sort)
             var lines = [root] + report.lines
             if eject {
                 lines.append(Drives.eject(root).map { "couldn't eject: \($0)" } ?? "ejected - you can unplug it")
@@ -74,13 +77,26 @@ enum CleanCommand {
         }
     }
 
+    /// One line per video on the drive: ID, audio or video, path. The script skips these.
+    private static func index(_ args: [String]) -> Int32 {
+        guard args.count == 1 else { return usage() }
+        do {
+            for entry in try DriveIndex.scan(args[0]) {
+                print("\(entry.id)\t\(entry.kind.rawValue)\t\(entry.path)")
+            }
+            return 0
+        } catch {
+            return fail("\(error)")
+        }
+    }
+
     private static func fail(_ message: String) -> Int32 {
         fputs("ERROR: \(message)\n", stderr)
         return 1
     }
 
     private static func usage() -> Int32 {
-        fputs("usage: ytgrab clean [--scan] [--eject] [DRIVE]\n", stderr)
+        fputs("usage: ytgrab clean [--scan] [--sort] [--eject] [DRIVE]\n", stderr)
         return 2
     }
 }

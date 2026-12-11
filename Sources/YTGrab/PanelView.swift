@@ -39,6 +39,17 @@ struct PanelView: View {
                 .pickerStyle(.menu)
                 .fixedSize()
                 .help("How many links download at the same time")
+                Menu {
+                    Toggle("Tidy titles and tags", isOn: $m.tidyTitles)
+                    Toggle("Same loudness (MP3)", isOn: $m.sameLoudness)
+                    Toggle("Skip what's already on the drive", isOn: $m.skipExisting)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Download options")
             }
 
             folderRow
@@ -169,17 +180,14 @@ struct PanelView: View {
                         .foregroundStyle(.secondary)
                 }
                 problems(Text("Couldn't read:"), scan.problems)
+                Toggle("Sort folders A-Z (car stereos play in write order)", isOn: $m.sortDrive)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
                 HStack {
-                    if scan.junkCount > 0 {
-                        Button("Clean") { m.cleanDrive(eject: false) }
-                        Button("Clean and Eject") { m.cleanDrive(eject: true) }
-                        Spacer()
-                        Button("Cancel", action: m.closeCleaning)
-                    } else {
-                        Button("Eject") { m.cleanDrive(eject: true) }
-                        Spacer()
-                        Button("Close", action: m.closeCleaning)
-                    }
+                    Button("Clean") { m.cleanDrive(eject: false) }
+                    Button("Clean and Eject") { m.cleanDrive(eject: true) }
+                    Spacer()
+                    Button("Cancel", action: m.closeCleaning)
                 }
                 .controlSize(.small)
                 .padding(.top, 2)
@@ -197,6 +205,14 @@ struct PanelView: View {
                         .foregroundStyle(.red)
                 }
                 if report.leftovers.isEmpty { Text("No ._ files left.") }
+                if let sorted = report.sorted {
+                    if sorted.folders > 0 {
+                        Text("Sorted A-Z: \(sorted.folders) folders.")
+                    } else if sorted.failures.isEmpty {
+                        Text("Folders were already in A-Z order.")
+                    }
+                    problems(Text("Not sorted:"), sorted.failures)
+                }
                 problems(Text("Still there:"), report.leftovers)
                 problems(Text("Not deleted:"), report.otherFailures)
                 switch ejected {
@@ -330,18 +346,36 @@ struct JobRow: View {
                     ProgressView(value: job.progress).controlSize(.small)
                     if m.isPaused {
                         Text("paused").font(.caption).foregroundStyle(.secondary)
+                    } else if job.itemCount > 0 {
+                        Text(verbatim: "\(job.item)/\(job.itemCount) · \(job.phase)").font(.caption).foregroundStyle(.secondary)
                     } else if !job.phase.isEmpty {
                         Text(verbatim: job.phase).font(.caption).foregroundStyle(.secondary)
                     }
                 case .done:
-                    EmptyView()
+                    if let result = job.playlistResult {
+                        Group {
+                            if result.alreadyThere > 0 {
+                                Text("\(result.downloaded) downloaded, \(result.alreadyThere) already on the drive")
+                            } else {
+                                Text("\(result.downloaded) downloaded")
+                            }
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                    } else if job.alreadyThere {
+                        Text("already on the drive").font(.caption).foregroundStyle(.secondary)
+                    }
                 case .failed:
-                    Text(verbatim: job.error ?? "").font(.caption).foregroundStyle(.red).lineLimit(2)
+                    if let result = job.playlistResult, result.failed > 0 {
+                        let total = result.downloaded + result.alreadyThere + result.failed
+                        Text("\(result.failed) of \(total) failed").font(.caption).foregroundStyle(.red)
+                    } else {
+                        Text(verbatim: job.error ?? "").font(.caption).foregroundStyle(.red).lineLimit(2)
+                    }
                 }
             }
             Spacer(minLength: 0)
-            if job.state == .done, let file = job.file {
-                Button { m.reveal(file) } label: { Image(systemName: "magnifyingglass") }
+            if job.state == .done, let path = job.revealPath {
+                Button { m.reveal(path) } label: { Image(systemName: "magnifyingglass") }
                     .buttonStyle(.borderless)
                     .help("Show in Finder")
             }
